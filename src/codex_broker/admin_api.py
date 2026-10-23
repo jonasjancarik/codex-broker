@@ -2,7 +2,8 @@
 
 The page and its static assets contain no data and are served without
 authentication. Every ``/admin/api/`` route requires the operator key and
-never returns conversation content or raw owner IDs.
+returns sanitized conversation content only through explicit turn-detail requests.
+Raw owner IDs are never returned.
 """
 
 from __future__ import annotations
@@ -61,6 +62,8 @@ def admin_metric_path(path: str) -> str:
         return "admin"
     if len(segments) == 4 and segments[2] == "owners" and segments[3] != "lookup":
         return "admin/api/owners/ownerHash"
+    if len(segments) == 4 and segments[2] == "turns":
+        return "admin/api/turns/detailId"
     return "/".join(segments[:4])
 
 
@@ -161,7 +164,7 @@ def _public(row: dict[str, Any], *, nested: tuple[str, ...] = ()) -> dict[str, A
 
 
 def _public_turn(row: dict[str, Any]) -> dict[str, Any]:
-    return _public(row)
+    return {**_public(row), "detailId": row["cursor_id"]}
 
 
 def _public_owner(row: dict[str, Any]) -> dict[str, Any]:
@@ -197,6 +200,8 @@ class AdminRoutes:
             self.owner_detail(tail[1])
         elif tail == ["turns"]:
             self.turns(query)
+        elif len(tail) == 2 and tail[0] == "turns":
+            self.turn_detail(tail[1], query)
         elif tail == ["processes"]:
             self.processes(query)
         elif tail == ["audit"]:
@@ -276,6 +281,25 @@ class AdminRoutes:
             since=self._param(query, "since"),
         )
         self._keyset_page(items, limit, "cursor_id", _public_turn)
+
+    def turn_detail(self, detail_id: str, query: dict[str, list[str]]) -> None:
+        if not detail_id.isascii() or not detail_id.isdigit() or len(detail_id) > 18:
+            _send_json(self.handler, {"error": "not_found"}, HTTPStatus.NOT_FOUND)
+            return
+        limit = self._limit(query)
+        detail = self.queries.turn_detail(
+            int(detail_id), after=_decode_cursor(self._param(query, "cursor")) or 0, limit=limit + 1
+        )
+        if detail is None:
+            _send_json(self.handler, {"error": "not_found"}, HTTPStatus.NOT_FOUND)
+            return
+        events = detail["events"]
+        has_more = len(events) > limit
+        events = events[:limit]
+        _send_json(self.handler, {
+            "turn": _public_turn(detail["turn"]), "input": detail["input"], "events": events,
+            "nextCursor": _encode_cursor(events[-1]["id"]) if has_more else None,
+        })
 
     def processes(self, query: dict[str, list[str]]) -> None:
         limit = self._limit(query)

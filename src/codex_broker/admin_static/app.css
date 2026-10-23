@@ -215,3 +215,6 @@ details.payload pre {
   .stat .value { font-size: 20px; }
   th, td { padding: 6px 8px; }
 }
+
+.turn-content { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 600px; overflow: auto; padding: 16px; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; }
+.turn-event { margin: 24px 0; }

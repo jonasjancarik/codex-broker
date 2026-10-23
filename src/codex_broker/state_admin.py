@@ -1,8 +1,7 @@
 """Read-only, cross-owner queries for the operator dashboard.
 
-These queries deliberately select explicit columns. Conversation content
-(`turns.input_json`, event payloads, interaction bodies) must never be read
-here, so it can never be returned by the admin API.
+These queries deliberately select explicit columns. List queries exclude conversation content. Only the operator-authenticated
+turn-detail endpoint reads sanitized input and paginated recorded events.
 """
 
 from __future__ import annotations
@@ -44,7 +43,7 @@ class AdminQueries:
         with self._store._lock:
             return self._store._conn.execute(sql, params).fetchall()
 
-    def _turn(self, row: sqlite3.Row) -> dict[str, Any]:
+    def _turn(self, row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
         data = dict(row)
         for field in ("public_message", "admin_message"):
             if data.get(field) is not None:
@@ -216,6 +215,33 @@ class AdminQueries:
         params.append(limit)
         rows = self._rows(f"select {_TURN_COLUMNS} from turns {clause} order by rowid desc limit ?", params)
         return [self._turn(row) for row in rows]
+
+    def turn_detail(self, detail_id: int, *, after: int, limit: int) -> dict[str, Any] | None:
+        rows = self._rows(
+            f"select {_TURN_COLUMNS}, input_json from turns where rowid = ?", (detail_id,)
+        )
+        if not rows:
+            return None
+        row = dict(rows[0])
+        prompt = self._store._redact(json_loads(row.pop("input_json"), []))
+        turn = self._turn(row)
+        events = self._rows(
+            """
+            select id, event_type, payload_json, created_at from events
+            where owner_hash = ? and thread_id = ? and turn_id = ? and id > ?
+            order by id asc limit ?
+            """,
+            (turn["owner_hash"], turn["thread_id"], turn["turn_id"], after, limit),
+        )
+        return {
+            "turn": turn,
+            "input": prompt,
+            "events": [
+                {"id": e["id"], "type": e["event_type"], "createdAt": e["created_at"],
+                 "payload": self._store._redact(json_loads(e["payload_json"], {}))}
+                for e in events
+            ],
+        }
 
     def list_processes(self, *, before: int | None, limit: int, status: str | None = None) -> list[dict[str, Any]]:
         where: list[str] = []

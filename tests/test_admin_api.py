@@ -221,7 +221,7 @@ class AdminApiTests(unittest.TestCase):
         self.assertEqual(admin.request("GET", "/admin/api/unknown")[0], HTTPStatus.NOT_FOUND)
         self.assertEqual(admin.request("POST", "/admin/api/overview", body={})[0], HTTPStatus.NOT_FOUND)
 
-    def test_no_admin_endpoint_returns_conversation_content_or_secrets(self) -> None:
+    def test_admin_lists_exclude_conversation_content_and_secrets(self) -> None:
         admin = self.start()
         admin.services.sanitizer.register("admin-test", SECRET_CANARY)
         turn = self.run_turn("owner-a", text=f"{INPUT_CANARY} {SECRET_CANARY}")
@@ -251,6 +251,43 @@ class AdminApiTests(unittest.TestCase):
         failed = admin.get_json("/admin/api/turns?status=failed")["items"][0]
         self.assertEqual(failed["turnId"], turn["turnId"])
         self.assertIn("admin saw", failed["adminMessage"])
+
+    def test_turn_detail_requires_operator_and_returns_sanitized_scoped_events(self) -> None:
+        admin = self.start(event_sanitization_mode="raw")
+        admin.services.sanitizer.register("admin-test", SECRET_CANARY)
+        turn = self.run_turn("owner-a", text=f"{INPUT_CANARY} {SECRET_CANARY}")
+        other = self.run_turn("owner-b", text="other-owner-prompt")
+        owner = admin.services.auth.hash_owner("owner-a")
+        admin.services.state.append_event(owner, turn["threadId"], turn["turnId"], "tool.completed",
+                                         {"item": {"command": "echo hello", "output": SECRET_CANARY}})
+        admin.services.state.append_event(owner, other["threadId"], turn["turnId"], "tool.completed",
+                                         {"output": "wrong-thread-canary"})
+        entry = next(t for t in admin.get_json("/admin/api/turns")["items"] if t["turnId"] == turn["turnId"])
+        path = f"/admin/api/turns/{entry['detailId']}"
+        for key in (None, "test-key", OPENAI_KEY, "wrong"):
+            self.assertEqual(admin.request("GET", path, key=key)[0], HTTPStatus.UNAUTHORIZED)
+        status, headers, body = admin.request("GET", path + "?limit=1")
+        self.assertEqual(status, HTTPStatus.OK)
+        self.assertEqual(headers["cache-control"], "no-store")
+        page = json.loads(body)
+        self.assertIn(INPUT_CANARY, json.dumps(page["input"]))
+        events = []
+        while True:
+            events.extend(page["events"])
+            self.assertNotIn(SECRET_CANARY, json.dumps(page))
+            self.assertNotIn("other-owner-prompt", json.dumps(page))
+            self.assertNotIn("wrong-thread-canary", json.dumps(page))
+            if not page["nextCursor"]:
+                break
+            page = admin.get_json(path + "?limit=1&cursor=" + page["nextCursor"])
+        ids = [e["id"] for e in events]
+        self.assertEqual(ids, sorted(set(ids)))
+        self.assertTrue(any(e["type"] == "message.completed" for e in events))
+        self.assertTrue(any(e["payload"].get("item", {}).get("command") == "echo hello" for e in events))
+        for suffix in ("999999999", "invalid", "9" * 50):
+            self.assertEqual(admin.request("GET", "/admin/api/turns/" + suffix)[0], HTTPStatus.NOT_FOUND)
+        self.assertEqual(admin.request("GET", path + "?cursor=%%%")[0], HTTPStatus.BAD_REQUEST)
+        self.assertEqual(metric_path_template(path), "admin/api/turns/detailId")
 
     def test_owner_lookup_hashes_without_echoing_or_logging_the_id(self) -> None:
         admin = self.start(json_logs=True)

@@ -607,9 +607,13 @@ by fingerprint. To find a specific owner, enter the owner ID the host app uses
 in **Find an owner by ID**; the broker computes the fingerprint and does not
 store or log the ID.
 
-The status page never returns prompts, model output, event payloads,
-approval or question bodies, or secrets. Stored error messages and audit
-details pass through the same sanitizer as other broker output.
+Select a turn ID to view its prompt and recorded responses and tool calls.
+Turn details require the operator key, which grants access across owners.
+Conversation content is returned only by explicit detail requests, with
+`Cache-Control: no-store`, and passes through the broker's secret sanitizer.
+The view shows retained events in time order with pagination; retention may
+have removed older events. Use **Refresh** to check for new events.
+Overview and list responses continue to exclude conversation content.
 
 The broker is an internal service, and the status page should stay internal
 too. If operators reach it from outside the private network, put it behind a
@@ -617,9 +621,13 @@ reverse proxy or an access gateway such as Cloudflare Access rather than
 exposing `/admin` directly.
 
 The JSON endpoints under `/admin/api/` (`overview`, `owners`,
-`owners/{ownerHash}`, `owners/lookup`, `turns`, `processes`, `audit`) back the
+`owners/{ownerHash}`, `owners/lookup`, `turns`, `turns/{detailId}`, `processes`, `audit`) back the
 page. They are not part of the public OpenAPI document or the generated SDK,
-and their response shapes may change between releases.
+and their response shapes may change between releases. Turn list entries include
+`detailId`; `GET /admin/api/turns/{detailId}?limit=100&cursor=...` returns
+`turn`, sanitized `input`, `events` (`id`, `type`, `createdAt`, `payload`), and
+`nextCursor`. Events are scoped to the selected owner, thread, and turn and
+ordered by increasing event ID. Omit the cursor for the first page.
 
 ## Observability
 

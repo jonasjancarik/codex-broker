@@ -199,12 +199,12 @@
     );
   }
 
-  function pager(next, onPrev, onNext) {
+  function pager(next, onPrev, onNext, labels = ["Newer", "Older"]) {
     return h(
       "div",
       { class: "pager" },
-      h("button", { type: "button", class: "ghost", disabled: !state.cursors.length, onclick: onPrev }, "Newer"),
-      h("button", { type: "button", class: "ghost", disabled: !next, onclick: onNext }, "Older"),
+      h("button", { type: "button", class: "ghost", disabled: !state.cursors.length, onclick: onPrev }, labels[0]),
+      h("button", { type: "button", class: "ghost", disabled: !next, onclick: onNext }, labels[1]),
     );
   }
 
@@ -236,7 +236,7 @@
     { label: "Started", render: (t) => when(t.createdAt) },
     { label: "Status", render: (t) => pill(TURN_STATUS, t.status) },
     ...(withOwner ? [{ label: "Owner", render: (t) => hash(t.ownerHash, openOwner) }] : []),
-    { label: "Turn", render: (t) => h("span", { class: "mono", title: `Thread ${t.threadId}` }, t.turnId) },
+    { label: "Turn", render: (t) => h("button", { type: "button", class: "link mono", title: "View prompt, responses, and tool calls", onclick: () => openTurn(t.detailId) }, t.turnId) },
     { label: "App", render: (t) => t.hostApp || h("span", { class: "muted" }, "—") },
     { label: "What happened", cls: "wrap", render: turnMessage },
   ];
@@ -452,6 +452,37 @@
     ];
   }
 
+  async function renderTurnDetail() {
+    const pages = paged();
+    const data = await api(`/admin/api/turns/${encodeURIComponent(state.detailId)}${query({ limit: 100, cursor: pages.cursor() })}`);
+    const turn = data.turn;
+    const eventBody = (event) => {
+      const payload = event.payload || {};
+      const item = payload.item || {};
+      if (event.type === "message.completed" && typeof item.text === "string") return item.text;
+      if (typeof payload.delta === "string") return payload.delta;
+      return JSON.stringify(payload, null, 2);
+    };
+    return [
+      h("button", { type: "button", class: "link", onclick: () => switchTab("turns") }, "Back to turns"),
+      h("h1", {}, "Turn details"),
+      h("p", { class: "mono" }, turn.turnId),
+      h("p", {}, pill(TURN_STATUS, turn.status), " · ", turn.hostApp || "Unknown app", " · ", when(turn.createdAt)),
+      h("h2", {}, "Prompt"),
+      h("pre", { class: "turn-content" }, Array.isArray(data.input)
+        ? data.input.map((item) => item.type === "text" ? item.text : JSON.stringify(item, null, 2)).join("\n\n")
+        : JSON.stringify(data.input, null, 2)),
+      h("h2", {}, "Responses and tool calls"),
+      h("p", { class: "muted" }, "Recorded events appear in time order. Older events may have been removed by retention settings. Use Refresh to check for new events."),
+      ...data.events.map((event) => h("section", { class: "turn-event" },
+        h("h3", {}, event.type.replace(/\./g, " ")),
+        h("p", { class: "muted" }, when(event.createdAt)),
+        h("pre", { class: "turn-content" }, eventBody(event)))),
+      data.events.length ? null : h("p", { class: "muted" }, "No recorded events are available for this turn."),
+      pager(data.nextCursor, pages.prev, () => pages.next(data.nextCursor), ["Previous events", "Next events"]),
+    ];
+  }
+
   async function renderProcesses() {
     const pages = paged();
     const data = await api(`/admin/api/processes${query({ limit: 50, cursor: pages.cursor(), status: state.filters.processStatus })}`);
@@ -531,6 +562,7 @@
     owners: renderOwners,
     owner: renderOwnerDetail,
     turns: renderTurns,
+    turn: renderTurnDetail,
     processes: renderProcesses,
     audit: renderAudit,
   };
@@ -540,6 +572,12 @@
   function openOwner(ownerHash) {
     state = { ...state, tab: "owner", ownerHash, cursors: [] };
     history.replaceState(null, "", `#owner/${ownerHash}`);
+    render();
+  }
+
+  function openTurn(detailId) {
+    state = { ...state, tab: "turn", detailId, cursors: [] };
+    history.replaceState(null, "", `#turn/${detailId}`);
     render();
   }
 
@@ -564,7 +602,7 @@
   async function render({ quiet = false } = {}) {
     clearTimeout(refreshTimer);
     const seq = ++renderSeq;
-    const activeTab = state.tab === "owner" ? "owners" : state.tab;
+    const activeTab = state.tab === "owner" ? "owners" : state.tab === "turn" ? "turns" : state.tab;
     for (const button of tabs.querySelectorAll("button")) {
       if (button.dataset.tab === activeTab) button.setAttribute("aria-current", "page");
       else button.removeAttribute("aria-current");
@@ -606,7 +644,11 @@
     if (hashValue.startsWith("owner/")) {
       state.tab = "owner";
       state.ownerHash = hashValue.slice("owner/".length);
-    } else if (RENDERERS[hashValue] && hashValue !== "owner") {
+    } else if (/^turn\/\d+$/.test(hashValue)) {
+      state.tab = "turn";
+      state.detailId = hashValue.slice(5);
+      state.cursors = [];
+    } else if (RENDERERS[hashValue] && !["owner", "turn"].includes(hashValue)) {
       state.tab = hashValue;
     }
     render();
