@@ -456,6 +456,19 @@
     const pages = paged();
     const data = await api(`/admin/api/turns/${encodeURIComponent(state.detailId)}${query({ limit: 100, cursor: pages.cursor() })}`);
     const turn = data.turn;
+    const completedMessages = new Set(data.events.filter((e) => e.type === "message.completed").map((e) => e.payload?.item?.id).filter(Boolean));
+    const events = [];
+    for (const event of data.events) {
+      if (event.type === "message.delta") {
+        if (completedMessages.has(event.payload?.itemId)) continue;
+        const previous = events[events.length - 1];
+        if (previous?.type === "message.delta" && previous.payload?.itemId === event.payload?.itemId) {
+          previous.payload = { ...previous.payload, delta: (previous.payload.delta || "") + (event.payload.delta || "") };
+          continue;
+        }
+      }
+      events.push({ ...event });
+    }
     const eventBody = (event) => {
       const payload = event.payload || {};
       const item = payload.item || {};
@@ -471,13 +484,18 @@
       h("h2", {}, "Prompt"),
       h("pre", { class: "turn-content" }, Array.isArray(data.input)
         ? data.input.map((item) => item.type === "text" ? item.text : JSON.stringify(item, null, 2)).join("\n\n")
-        : JSON.stringify(data.input, null, 2)),
+        : JSON.stringify(data.input, null, 2) || "",
+        Array.isArray(data.input) && !data.input.length ? "No prompt was stored for this turn. It may be a continuation after a tool call." : null),
       h("h2", {}, "Responses and tool calls"),
       h("p", { class: "muted" }, "Recorded events appear in time order. Older events may have been removed by retention settings. Use Refresh to check for new events."),
-      ...data.events.map((event) => h("section", { class: "turn-event" },
-        h("h3", {}, event.type.replace(/\./g, " ")),
-        h("p", { class: "muted" }, when(event.createdAt)),
-        h("pre", { class: "turn-content" }, eventBody(event)))),
+      ...events.map((event) => {
+        const label = ({ "message.completed": "Response", "message.delta": "Response (streamed)",
+          "tool.started": "Tool call started", "tool.completed": "Tool call completed" })[event.type];
+        const body = h("pre", { class: "turn-content" }, eventBody(event));
+        return label
+          ? h("section", { class: "turn-event" }, h("h3", {}, label), h("p", { class: "muted" }, when(event.createdAt)), body)
+          : h("details", { class: "turn-event" }, h("summary", {}, event.type.replace(/\./g, " "), " · ", when(event.createdAt)), body);
+      }),
       data.events.length ? null : h("p", { class: "muted" }, "No recorded events are available for this turn."),
       pager(data.nextCursor, pages.prev, () => pages.next(data.nextCursor), ["Previous events", "Next events"]),
     ];
@@ -611,7 +629,7 @@
     try {
       const content = await RENDERERS[state.tab]();
       if (seq !== renderSeq) return;
-      view.replaceChildren(...content);
+      view.replaceChildren(...content.filter((child) => child !== null && child !== undefined));
     } catch (error) {
       if (seq !== renderSeq) return;
       handleError(error);
