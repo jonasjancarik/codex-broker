@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 from codex_broker.openai_protocol import OpenAIProtocolError, parse_chat_request, parse_responses_request
 from codex_broker.scheduler import TurnScheduler
 from codex_broker.scheduler_config import codex_image_items
+from codex_broker.scheduler_errors import ConflictError
 
 
 def data_url(mime_type: str = "image/png", data: bytes = b"\x89PNG\r\n\x1a\n") -> str:
@@ -47,12 +48,26 @@ class OpenAIImageProtocolTests(unittest.TestCase):
                 else:
                     TurnScheduler._steer_active(scheduler, "owner_hash", "thread", requested)
                 active.client.request.assert_called_once_with("turn/steer", {
-                    "threadId": "codex_thread", "turnId": "codex_turn",
+                    "threadId": "codex_thread", "expectedTurnId": "codex_turn",
                     "input": [{"type": "image", "url": data_url(), "detail": "high"}],
                 })
                 self.assertEqual(requested[0]["detail"], "low")
                 event_payload = scheduler.state.append_event.call_args.args[4]
                 self.assertEqual(event_payload["input"][0]["detail"], "low")
+
+    def test_steering_requires_a_registered_codex_turn(self) -> None:
+        scheduler = Mock()
+        active = scheduler._active_context.return_value
+        active.turn_id = "broker_turn"
+        active.allow_continuation = False
+        active.codex_turn_id = None
+        items = [{"type": "text", "text": "more"}]
+        with self.assertRaises(ConflictError):
+            TurnScheduler.steer_turn(scheduler, "owner", "thread", "broker_turn", {"input": items})
+        with self.assertRaises(ConflictError):
+            TurnScheduler._steer_active(scheduler, "owner_hash", "thread", items)
+        active.client.request.assert_not_called()
+        scheduler.state.append_event.assert_not_called()
 
     def test_responses_preserves_mixed_user_content_order_for_turn_and_history(self) -> None:
         image = data_url()

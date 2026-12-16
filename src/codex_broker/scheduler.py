@@ -419,6 +419,16 @@ class BrokerTurnContext:
         self.admin_message = error_info.admin_message
 
 
+def _send_steer(active: BrokerTurnContext, input_items: list[dict[str, Any]]) -> None:
+    if not active.client or not active.codex_thread_id or not active.codex_turn_id:
+        raise ConflictError("Active turn is not steerable yet.")
+    active.client.request("turn/steer", {
+        "threadId": active.codex_thread_id,
+        "expectedTurnId": active.codex_turn_id,
+        "input": scheduler_config.codex_image_items(input_items),
+    })
+
+
 class TurnScheduler:
     def __init__(
         self,
@@ -684,15 +694,7 @@ class TurnScheduler:
             raise ActiveTurnError("active_turn_not_found")
         if active.allow_continuation:
             raise ConflictError("An OpenAI tool conversation cannot be steered through the native API.")
-        if not active.client or not active.codex_thread_id:
-            raise ConflictError("Active turn is not steerable yet.")
-        params: dict[str, Any] = {
-            "threadId": active.codex_thread_id,
-            "input": scheduler_config.codex_image_items(input_items),
-        }
-        if active.codex_turn_id:
-            params["turnId"] = active.codex_turn_id
-        active.client.request("turn/steer", params)
+        _send_steer(active, input_items)
         self.state.append_event(
             owner_hash,
             thread_id,
@@ -1750,13 +1752,7 @@ class TurnScheduler:
             return None
         if active.allow_continuation:
             raise ConflictError("An OpenAI tool conversation cannot be steered through the native API.")
-        params: dict[str, Any] = {
-            "threadId": active.codex_thread_id,
-            "input": scheduler_config.codex_image_items(input_items),
-        }
-        if active.codex_turn_id:
-            params["turnId"] = active.codex_turn_id
-        active.client.request("turn/steer", params)
+        _send_steer(active, input_items)
         self.state.append_event(
             owner_hash,
             thread_id,

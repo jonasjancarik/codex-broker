@@ -607,7 +607,10 @@ def handle_app_server() -> int:
                 daemon=True,
             ).start()
         elif method == "turn/steer":
-            send({"id": request_id, "result": {"accepted": True}})
+            if not isinstance(params.get("expectedTurnId"), str):
+                send({"id": request_id, "error": {"code": -32600, "message": "Invalid request: missing field `expectedTurnId`"}})
+            else:
+                send({"id": request_id, "result": {"turnId": params["expectedTurnId"]}})
         elif method == "turn/interrupt":
             send({"id": request_id, "result": {"accepted": True}})
             send({"method": "turn/interrupted", "params": {"threadId": params.get("threadId"), "turnId": params.get("turnId")}})

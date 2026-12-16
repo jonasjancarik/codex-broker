@@ -74,6 +74,11 @@ The broker enforces one active turn at a time per broker thread. The turn `mode`
 | `queue` | Wait until the active turn finishes, then run. |
 | `steer` | Send input into the active Codex turn when possible; otherwise behave like `reject`. |
 
+To steer a specific turn, use its broker `turnId` in the steering endpoint URL.
+If the turn is still starting, wait until `codexTurnId` appears on the active turn
+before retrying. The broker supplies that ID to Codex as `expectedTurnId` so
+late input cannot reach a different turn.
+
 Use `idempotencyKey` for host retries. A repeated request with the same user, thread, and idempotency key returns the original turn.
 
 ## Bundle
