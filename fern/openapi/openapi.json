@@ -2347,7 +2347,7 @@
   },
   "info": {
     "title": "Codex Broker",
-    "version": "0.13.19"
+    "version": "0.13.20"
   },
   "openapi": "3.1.0",
   "paths": {
