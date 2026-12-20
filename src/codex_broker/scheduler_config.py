@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 from typing import Any
 
-from .bundles import BundleError, BundleSkillUnavailableError, ResolvedBundle, materialized_skill_path
+from .bundles import BundleError, BundleSkillUnavailableError, ResolvedBundle, materialized_skill_path, prompt_snapshot_path
 
 
 _MANAGED_SANDBOX_PERMISSIONS = {
@@ -364,11 +364,13 @@ def build_input(
             )
         if bundle.instructions:
             items.append({"type": "text", "text": "\n\n".join(bundle.instructions), "text_elements": []})
+        if bundle.prompts and overlay is None:
+            raise BundleError("Bundle prompts require a materialized overlay.")
         for prompt in bundle.prompts:
             items.append(
                 {
                     "type": "text",
-                    "text": prompt.path.read_text(encoding="utf-8"),
+                    "text": prompt_snapshot_path(overlay, prompt).read_text(encoding="utf-8"),
                     "text_elements": [],
                     "name": prompt.name,
                 }

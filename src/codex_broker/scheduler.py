@@ -15,7 +15,7 @@ from urllib.parse import quote
 
 from .app_server import AppServerClient, AppServerError, AppServerPool
 from .auth import AuthManager
-from .bundles import BundleRegistry, ResolvedBundle
+from .bundles import BundleError, BundleRegistry, ResolvedBundle
 from .config import BrokerConfig
 from .events import normalize_app_server_event, normalize_token_usage
 from .openai_protocol import TOOL_CALL_EVENT
@@ -29,7 +29,7 @@ from .runtime_errors import (
     classify_runtime_error,
 )
 from .sandbox_probe import SandboxProbe
-from .scheduler_errors import ActiveTurnError, ConflictError, NotFoundError
+from .scheduler_errors import ActiveTurnError, ConflictError, DigestMismatch, NotFoundError
 from . import scheduler_config, scheduler_interactions, scheduler_threads
 from .scheduler_continuations import Continuations
 from .state import StateStore
@@ -115,6 +115,7 @@ class BrokerTurnContext:
         self.codex_turn_id: str | None = None
         self.client: AppServerClient | None = None
         self.completed_event = threading.Event()
+        self.final_reply: str | None = None
         self.final_status: str | None = None
         self.error_text: str | None = None
         self.error_code: str | None = None
@@ -175,6 +176,8 @@ class BrokerTurnContext:
 
     def handle_notification(self, method: str, params: dict[str, Any], *, ambiguous: bool) -> None:
         if method in {"turn/completed", "turn/interrupted"}:
+            if ambiguous:
+                return
             self.codex_turn_done.set()
         if method == "rawResponseItem/completed" and params.get("turnId") != self.codex_turn_id:
             # Raw items also echo injected history; only this turn's model output counts.
@@ -205,6 +208,11 @@ class BrokerTurnContext:
                 self._collect_tool_call(params.get("item"))
         event_type, payload = self._normalize(method, params)
         error_info: RuntimeErrorInfo | None = None
+        if event_type == "message.completed" and not ambiguous:
+            item = payload.get("item")
+            if (isinstance(item, dict) and item.get("type") == "agentMessage"
+                    and item.get("phase") in (None, "final_answer") and isinstance(item.get("text"), str)):
+                self.final_reply = item["text"]
         if method == "turn/interrupted" or (
             method == "turn/completed" and isinstance(params.get("turn"), dict)
             and params["turn"].get("status") == "interrupted"
@@ -488,6 +496,43 @@ class TurnScheduler:
             "turns_rejected_sandbox_unavailable": 0,
         }
 
+    def bundle_readiness(self, owner_id: str, bundle_id: str, profile: str = "default") -> dict[str, Any]:
+        self.auth.resolve_scope(owner_id)
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", bundle_id):
+            raise ValueError("Invalid bundle id.")
+        checks = dict.fromkeys(("configProfile", "manifest", "resources", "requiredEnvironment", "sandbox"), "unchecked")
+        result = {"bundleId": bundle_id, "ready": False, "checks": checks, "connectivity": "untested"}
+        stage = "configProfile"
+        try:
+            if not self.config.config_profiles and profile != "default":
+                raise ValueError("Unknown configuration profile.")
+            config = self._config_profile_config(profile)
+            self._validate_config_profile_bundle(config, bundle_id)
+            checks[stage] = "ok"
+            stage = "manifest"
+            bundle = self.bundles.resolve(bundle_id, record=False, mounted_only=True)
+            if not bundle:
+                raise BundleError("Bundle unavailable.")
+            checks[stage] = "ok"
+            stage = "resources"
+            for path in bundle.allowed_paths:
+                self._validate_config_profile_cwd(path, config)
+                if not path.exists():
+                    raise BundleError("Path unavailable.")
+            result["digest"] = self.bundles.inspect_digest(bundle)
+            result["version"] = bundle.version if re.fullmatch(r"[A-Za-z0-9_.+-]{1,64}", bundle.version or "") else None
+            checks[stage] = "ok"
+            stage = "requiredEnvironment"
+            self.bundles.validate_environment(bundle)
+            checks[stage] = "ok"
+            stage = "sandbox"
+            self._thread_params(self.config.overlay_root / "preview", {}, bundle, config, allow_internal_overlay=True)
+            checks[stage] = "ok"
+            result["ready"] = True
+        except (ValueError, TypeError, OSError, RuntimeError, OverflowError):
+            checks[stage] = "failed"
+        return result
+
     def create_thread(self, owner_id: str, body: dict[str, Any]) -> dict[str, Any]:
         return scheduler_threads.create_thread(self, owner_id, body)
 
@@ -612,9 +657,9 @@ class TurnScheduler:
                 raise ConflictError(blocked)
             return None
 
+        scope = scheduler_threads.validate_turn_auth_binding(self, owner_id, thread, body)
         if existing := replay():
             return existing
-        scope = scheduler_threads.validate_turn_auth_binding(self, owner_id, thread, body)
         if thread["status"] == "archived":
             raise ConflictError("Thread is archived.")
         input_items = body.get("input")
@@ -627,6 +672,8 @@ class TurnScheduler:
         if mode == "steer":
             if key:
                 raise ConflictError("idempotency_not_supported_for_steering")
+            if "expectedBundleDigest" in body:
+                raise ConflictError("bundle_precondition_not_supported_for_steering")
             steered = self._steer_active(owner_hash, thread_id, input_items)
             if steered:
                 return steered
@@ -638,15 +685,34 @@ class TurnScheduler:
         host_app = optional_text(body.get("hostApp")) or thread.get("host_app")
         profile = str(thread["profile"])
         self._validate_config_profile_bundle(config_profile_config, bundle_id)
-        bundle = self.bundles.resolve(bundle_id) if bundle_id else None
+        expected = body.get("expectedBundleDigest")
+        if "expectedBundleDigest" in body and (
+            not isinstance(expected, str) or not re.fullmatch("[0-9a-f]{64}", expected)
+        ):
+            raise ValueError("expectedBundleDigest must be a lowercase SHA-256 digest.")
+        try:
+            bundle = self.bundles.resolve(bundle_id) if bundle_id else None
+            digest = self.bundles.inspect_digest(bundle) if bundle else None
+            if bundle:
+                self.bundles.validate_environment(bundle)
+                if expected is not None:
+                    for path in bundle.allowed_paths:
+                        self._validate_config_profile_cwd(path, config_profile_config)
+                        if not path.exists():
+                            raise BundleError("Path unavailable.")
+        except (ValueError, TypeError, OSError, RuntimeError, OverflowError) as exc:
+            raise ConflictError("bundle_unavailable") from exc
+        if expected is not None and digest != expected:
+            raise DigestMismatch(bundle_id, expected, digest)
         cwd = self.bundles.validate_cwd(body.get("cwd") or thread.get("cwd"), bundle)
         self._validate_config_profile_cwd(cwd, config_profile_config)
-        preview_cwd = cwd or self.config.allowed_workspace_roots[0]
+        preview_cwd = cwd or (self.config.overlay_root / "preview" if bundle else self.config.allowed_workspace_roots[0])
         policy_preview = self._thread_params(
             preview_cwd,
             body,
             bundle,
             config_profile_config,
+            allow_internal_overlay=bool(bundle and not cwd),
             danger_full_access_authorized=danger_full_access_authorized,
         )
         with self._gates_lock:
@@ -682,7 +748,7 @@ class TurnScheduler:
                 status="queued" if busy else "starting",
                 request_fingerprint=fingerprint,
                 comparison_hash=comparison,
-                bundle_digest=bundle.digest if bundle else None,
+                bundle_digest=digest,
                 resolved_options={
                     "authPrincipalHash": scope.auth_principal_hash,
                     "profile": profile,
@@ -1094,6 +1160,7 @@ class TurnScheduler:
             raw_params=context.terminal_raw_params,
             ambiguous=context.terminal_ambiguous,
             interrupt_confirmed=context.interrupt_confirmed,
+            final_reply=context.final_reply if status == "completed" and not context.tool_stop else None,
             audit_action=audit_action,
             audit_payload=audit_payload,
         )
@@ -1185,7 +1252,12 @@ class TurnScheduler:
                 configProfile=turn.get("config_profile"),
                 productCorrelationId=turn.get("product_correlation_id"),
             )
-            bundle = self.bundles.resolve(turn.get("bundle_id")) if turn.get("bundle_id") else None
+            try:
+                bundle = self.bundles.resolve(turn.get("bundle_id")) if turn.get("bundle_id") else None
+                if bundle:
+                    self.bundles.validate_environment(bundle)
+            except (ValueError, TypeError, OSError, RuntimeError, OverflowError) as exc:
+                raise BundleError("bundle_unavailable") from exc
             config_profile_config = self._config_profile_config(str(turn["config_profile"]))
             materialized_overlay = (
                 self.bundles.materialize_with_provenance(
@@ -1206,12 +1278,14 @@ class TurnScheduler:
                 else None
             )
             overlay = materialized_overlay.path if materialized_overlay else None
+            if materialized_overlay and materialized_overlay.effective_digest != turn["bundle_digest"]:
+                raise BundleError("bundle_digest_mismatch")
             if materialized_overlay and materialized_overlay.skill_snapshots:
                 self.state.append_audit(
                     owner_hash,
                     "security.bundle_skill_snapshot",
                     {
-                        "bundleDigest": bundle.digest if bundle else None,
+                        "bundleDigest": turn["bundle_digest"],
                         "skills": [
                             snapshot.audit_payload(skill.name)
                             for skill, snapshot in zip(
@@ -1516,6 +1590,7 @@ class TurnScheduler:
                 context.product_correlation_id = turn.get("product_correlation_id")
                 context.completed_event.clear()
                 context.final_status = None
+                context.final_reply = None
                 context._set_error_info(None)
                 context.terminal_event_type = None
                 context.terminal_payload = None

@@ -923,7 +923,7 @@ class StateStore:
         # Do not mutate or redact it at this persistence boundary.
         data["input"] = json_loads(data.pop("input_json"), [])
         data["resolved_options"] = self._sanitize(json_loads(data.pop("resolved_options_json", None), None))
-        for field in ("error", "public_message", "admin_message"):
+        for field in ("error", "public_message", "admin_message", "final_reply"):
             if data.get(field) is not None:
                 data[field] = self._sanitize(data[field])
         return data

@@ -161,3 +161,15 @@ If the host does not resolve an interaction before `CODEX_BROKER_HOST_RESPONSE_T
 | MCP elicitation | Decline. |
 
 Pending interactions are also failed with fallback responses during broker restart recovery so host UIs do not keep showing stale prompts.
+
+## Recover the final answer
+
+GET by turn ID and POST by key return `finalReply`. On successful completion
+this is the last unambiguous completed agent message with phase
+`final_answer` or no phase, sanitized under the configured event policy.
+It is stored with terminal state and read through the current sanitizer.
+Replace partial display text with this value. Never append it to streamed
+deltas. A null value means no authoritative text is available, including
+older records, failures, interruptions and tool-only responses. Do not infer
+a successful answer from deltas. The reply survives event pruning until
+the turn itself expires. Treat it as sensitive conversation content.

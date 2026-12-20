@@ -81,7 +81,7 @@ def classify_runtime_error(message: str) -> RuntimeErrorInfo:
 
 def classify_runtime_exception(error: Exception) -> RuntimeErrorInfo:
     """Classify broker preparation errors without interpreting model-provided prose."""
-    from .bundles import BundleSkillUnavailableError
+    from .bundles import BundleError, BundleSkillUnavailableError
 
     if isinstance(error, BundleSkillUnavailableError):
         return RuntimeErrorInfo(
@@ -89,6 +89,10 @@ def classify_runtime_exception(error: Exception) -> RuntimeErrorInfo:
             public_message=BUNDLE_SKILL_UNAVAILABLE_PUBLIC_MESSAGE,
             admin_message=str(error),
         )
+    if isinstance(error, BundleError) and str(error) in {"bundle_unavailable", "bundle_digest_mismatch"}:
+        code = "bundle_digest_mismatch" if str(error) == "bundle_digest_mismatch" else "bundle_unavailable"
+        message = "The selected bundle changed or is unavailable."
+        return RuntimeErrorInfo(code=code, public_message=message, admin_message=message)
     return classify_runtime_error(str(error))
 
 

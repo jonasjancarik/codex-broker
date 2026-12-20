@@ -9,6 +9,7 @@ import re
 import shutil
 import stat
 import sys
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -86,7 +87,7 @@ class _SnapshotTraversal:
 
 def snapshot_skill_directory(
     source: Path,
-    destination: Path,
+    destination: Path | None,
     *,
     limits: SkillSnapshotLimits = DEFAULT_SKILL_SNAPSHOT_LIMITS,
 ) -> SkillSnapshot:
@@ -103,12 +104,12 @@ def snapshot_skill_directory(
     source_fd = _open_source_directory(source)
     try:
         source_metadata = os.fstat(source_fd)
-        digest = hashlib.sha256(b"codex-broker-skill-snapshot-v2\\0")
+        digest = hashlib.sha256(b"codex-broker-skill-snapshot-v3\\0")
         traversal = _SnapshotTraversal(limits=limits, digest=digest)
         try:
-            destination.mkdir(mode=0o700)
+            if destination:
+                destination.mkdir(mode=0o700)
             _snapshot_directory(source_fd, destination, (), 0, traversal, source_metadata.st_mode)
-            destination.chmod(_snapshot_directory_mode(source_metadata.st_mode))
         except OSError as exc:
             raise BundleError(f"Could not copy mounted skill into its per-turn snapshot: {source}") from exc
         if not traversal.saw_skill_file:
@@ -163,15 +164,14 @@ def _open_source_directory(source: Path) -> int:
 
 def _snapshot_directory(
     source_fd: int,
-    destination: Path,
+    destination: Path | None,
     parts: tuple[str, ...],
     depth: int,
     traversal: _SnapshotTraversal,
     source_mode: int,
 ) -> None:
-    # scandir takes ownership of a supplied descriptor, so give it a duplicate
-    # and retain the opened parent descriptor used by all child opens below.
-    with os.scandir(os.dup(source_fd)) as entries:
+    traversal.digest.update(_snapshot_directory_mode(source_mode).to_bytes(2, "big"))
+    with os.scandir(source_fd) as entries:
         names = sorted(entry.name for entry in entries)
     for name in names:
         relative_parts = (*parts, name)
@@ -186,11 +186,11 @@ def _snapshot_directory(
                 traversal.directory_count += 1
                 if traversal.directory_count > traversal.limits.max_directories:
                     raise BundleError("Mounted skill exceeds the maximum snapshot directory count.")
-                target = destination / name
-                target.mkdir(mode=0o700)
+                target = destination / name if destination else None
+                if target:
+                    target.mkdir(mode=0o700)
                 _update_snapshot_digest(traversal.digest, b"D", relative)
                 _snapshot_directory(entry_fd, target, relative_parts, entry_depth, traversal, metadata.st_mode)
-                target.chmod(_snapshot_directory_mode(metadata.st_mode))
                 continue
             if not stat.S_ISREG(metadata.st_mode):
                 raise BundleError(f"Mounted skill contains an unsupported entry: {relative}")
@@ -199,12 +199,13 @@ def _snapshot_directory(
                 raise BundleError("Mounted skill exceeds the maximum snapshot file count.")
             if metadata.st_size > traversal.limits.max_file_bytes:
                 raise BundleError(f"Mounted skill file exceeds the per-file snapshot byte limit: {relative}")
-            _snapshot_file(entry_fd, destination / name, relative, metadata.st_mode, traversal)
+            _snapshot_file(entry_fd, destination / name if destination else None, relative, metadata.st_mode, traversal)
             if relative == "SKILL.md":
                 traversal.saw_skill_file = True
         finally:
             os.close(entry_fd)
-    destination.chmod(_snapshot_directory_mode(source_mode))
+    if destination:
+        destination.chmod(_snapshot_directory_mode(source_mode))
 
 
 def _open_child(parent_fd: int, name: str, relative: str) -> int:
@@ -222,14 +223,15 @@ def _open_child(parent_fd: int, name: str, relative: str) -> int:
 
 def _snapshot_file(
     source_fd: int,
-    destination: Path,
+    destination: Path | None,
     relative: str,
     source_mode: int,
     traversal: _SnapshotTraversal,
 ) -> None:
     _update_snapshot_digest(traversal.digest, b"F", relative)
     copied = 0
-    with destination.open("xb") as target:
+    content = hashlib.sha256()
+    with (destination.open("xb") if destination else nullcontext()) as target:
         while chunk := os.read(source_fd, 1024 * 1024):
             copied += len(chunk)
             if copied > traversal.limits.max_file_bytes:
@@ -237,9 +239,13 @@ def _snapshot_file(
             traversal.total_bytes += len(chunk)
             if traversal.total_bytes > traversal.limits.max_total_bytes:
                 raise BundleError("Mounted skill exceeds the total snapshot byte limit.")
-            traversal.digest.update(chunk)
-            target.write(chunk)
-    destination.chmod(_snapshot_file_mode(source_mode))
+            content.update(chunk)
+            if target:
+                target.write(chunk)
+    traversal.digest.update(_snapshot_file_mode(source_mode).to_bytes(2, "big"))
+    traversal.digest.update(content.digest())
+    if destination:
+        destination.chmod(_snapshot_file_mode(source_mode))
 
 
 def _update_snapshot_digest(digest: Any, kind: bytes, relative: str) -> None:
@@ -320,6 +326,35 @@ class ResolvedBundle:
 class MaterializedOverlay:
     path: Path
     skill_snapshots: tuple[SkillSnapshot, ...]
+    effective_digest: str
+
+
+def prompt_snapshot_path(overlay: Path, prompt: PromptRef) -> Path:
+    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", prompt.name)
+    return overlay / "prompts" / (safe + (prompt.path.suffix or ".txt"))
+
+
+def _read_prompt(prompt: PromptRef) -> bytes:
+    parent = _open_source_directory(prompt.path.parent)
+    try:
+        fd = _open_child(parent, prompt.path.name, "prompt")
+        with os.fdopen(fd, "rb") as source:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise BundleError("Invalid prompt.")
+            data = source.read(DEFAULT_SKILL_SNAPSHOT_LIMITS.max_file_bytes + 1)
+            if len(data) > DEFAULT_SKILL_SNAPSHOT_LIMITS.max_file_bytes:
+                raise BundleError("Prompt exceeds snapshot byte limit.")
+            data.decode("utf-8")
+            return data
+    finally:
+        os.close(parent)
+
+
+def effective_digest(bundle: ResolvedBundle, skills: list[SkillSnapshot], prompts: list[str]) -> str:
+    if not skills and not prompts:
+        return bundle.digest
+    payload = ["broker-bundle-v1", bundle.digest, [s.sha256 for s in skills], prompts]
+    return hashlib.sha256(json_dumps(payload).encode()).hexdigest()
 
 
 class BundleRegistry:
@@ -336,15 +371,28 @@ class BundleRegistry:
         ensure_dir(config.inline_bundle_root)
         ensure_dir(config.overlay_root)
 
-    def resolve(self, bundle_id: str | None) -> ResolvedBundle | None:
+    def validate_environment(self, bundle: ResolvedBundle) -> None:
+        sources = [tool.headers for tool in bundle.hosted_tools] + [server.env for server in bundle.mcp_servers]
+        for values in sources:
+            for value in values.values():
+                if value.startswith("env:") and not os.getenv(value[4:], "").strip():
+                    raise BundleError("bundle_environment_missing")
+
+    def inspect_digest(self, bundle: ResolvedBundle) -> str:
+        skills = [snapshot_skill_directory(skill.path.parent, None, limits=self.skill_snapshot_limits)
+                  for skill in bundle.skills]
+        prompts = [hashlib.sha256(_read_prompt(prompt)).hexdigest() for prompt in bundle.prompts]
+        return effective_digest(bundle, skills, prompts)
+
+    def resolve(self, bundle_id: str | None, *, record: bool = True, mounted_only: bool = False) -> ResolvedBundle | None:
         if not bundle_id:
             return None
         bundle_path = self._find_mounted_bundle(bundle_id)
         source = "mount"
-        if not bundle_path:
-            record = self.state.get_bundle_record(bundle_id)
-            if record and record.get("source") == "inline":
-                path = Path(str(record.get("path") or "")).expanduser().resolve()
+        if not bundle_path and not mounted_only:
+            entry = self.state.get_bundle_record(bundle_id)
+            if entry and entry.get("source") == "inline":
+                path = Path(str(entry.get("path") or "")).expanduser().resolve()
                 if is_relative_to(path, self.config.inline_bundle_root) and path.is_file():
                     bundle_path = path
                     source = "inline"
@@ -353,7 +401,10 @@ class BundleRegistry:
         raw = bundle_path.read_text(encoding="utf-8")
         payload = json.loads(raw)
         bundle = self._parse(payload, bundle_path, source, raw)
-        self.state.record_bundle(bundle.bundle_id, bundle.digest, bundle.source, str(bundle.path))
+        if bundle.bundle_id != bundle_id:
+            raise BundleError("Bundle manifest id changed.")
+        if record:
+            self.state.record_bundle(bundle.bundle_id, bundle.digest, bundle.source, str(bundle.path))
         return bundle
 
     def accept_inline(self, payload: dict[str, Any]) -> ResolvedBundle:
@@ -415,18 +466,16 @@ class BundleRegistry:
                     )
                 except BundleError as exc:
                     raise BundleSkillUnavailableError(skill.name, str(exc)) from exc
+            prompt_digests = []
             if bundle.prompts:
-                prompts_root = ensure_dir(overlay / "prompts")
+                ensure_dir(overlay / "prompts")
                 for prompt in bundle.prompts:
-                    suffix = prompt.path.suffix or ".txt"
-                    safe_name = re.sub(r"[^A-Za-z0-9_.-]", "_", prompt.name)
-                    target = prompts_root / f"{safe_name}{suffix}"
-                    if target.exists() or target.is_symlink():
-                        if target.is_dir() and not target.is_symlink():
-                            shutil.rmtree(target)
-                        else:
-                            target.unlink()
-                    target.symlink_to(prompt.path)
+                    data = _read_prompt(prompt)
+                    prompt_digests.append(hashlib.sha256(data).hexdigest())
+                    target = prompt_snapshot_path(overlay, prompt)
+                    with target.open("xb") as output:
+                        output.write(data)
+                    target.chmod(0o400)
             if bundle.instructions:
                 (overlay / "AGENTS.md").write_text("\n\n".join(bundle.instructions), encoding="utf-8")
             if bundle.hosted_tools:
@@ -457,7 +506,7 @@ class BundleRegistry:
             if mcp_servers:
                 codex_dir = ensure_dir(overlay / ".codex")
                 (codex_dir / "config.toml").write_text(self._mcp_config_toml(mcp_servers), encoding="utf-8")
-            return MaterializedOverlay(overlay, tuple(skill_snapshots))
+            return MaterializedOverlay(overlay, tuple(skill_snapshots), effective_digest(bundle, skill_snapshots, prompt_digests))
         except Exception:
             self.cleanup_overlay(turn_id)
             raise
@@ -586,11 +635,18 @@ class BundleRegistry:
             prompts.append(PromptRef(name=name or prompt_path.stem, path=prompt_path))
         mcp_servers = tuple(self._parse_mcp_server(entry) for entry in self._array(payload, "mcpServers"))
         hosted_tools = tuple(self._parse_hosted_tool(entry) for entry in self._array(payload, "tools"))
+        for skill in skills:
+            if skill.name in {".", ".."} or skill.path.name != "SKILL.md":
+                raise BundleError("Invalid skill name or entry point.")
+        if len({prompt_snapshot_path(Path("."), item) for item in prompts}) != len(prompts):
+            raise BundleError("Duplicate prompt destination.")
         self._unique_names("skill", (item.name for item in skills))
         self._unique_names("prompt", (item.name for item in prompts))
         self._unique_names("MCP server", (item.name for item in mcp_servers))
         self._unique_names("hosted tool", (item.name for item in hosted_tools))
-        sandbox = payload.get("sandbox") if isinstance(payload.get("sandbox"), dict) else {}
+        if "sandbox" in payload and not isinstance(payload["sandbox"], dict):
+            raise BundleError("Invalid bundle sandbox.")
+        sandbox = payload.get("sandbox", {})
         digest = hashlib.sha256(json_dumps(payload).encode("utf-8")).hexdigest()
         return ResolvedBundle(
             bundle_id=bundle_id,
@@ -656,7 +712,12 @@ class BundleRegistry:
         name = str(entry.get("name") or "").strip()
         if not name:
             raise BundleError("Hosted tool name is required.")
-        http = entry.get("http") if isinstance(entry.get("http"), dict) else entry
+        for key in ("http", "inputSchema", "headers", "context", "policy"):
+            if key in entry and not isinstance(entry[key], dict):
+                raise BundleError("Invalid hosted tool configuration.")
+        http = entry.get("http", entry)
+        if "headers" in http and not isinstance(http["headers"], dict):
+            raise BundleError("Invalid hosted tool headers.")
         endpoint = str(http.get("url") or http.get("endpoint") or "").strip()
         if not endpoint.startswith(("http://", "https://")):
             raise BundleError("Hosted tool endpoint must be http:// or https://.")

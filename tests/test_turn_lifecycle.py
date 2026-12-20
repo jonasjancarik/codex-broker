@@ -97,6 +97,7 @@ class LifecycleTests(unittest.TestCase):
         self.restart()
         found = self.scheduler.lookup_turn("a", "one", self.key)
         self.assertEqual(found["status"], "completed")
+        self.assertEqual(found["finalReply"], "hello")
         self.assertEqual(found["turnId"], turn["turnId"])
         self.services.state.prune_history_before("9999")
         for operation in (self.scheduler.lookup_turn, self.scheduler.start_turn):
@@ -187,3 +188,156 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(unknown["cancellationOutcome"], "unknown")
         self.assertEqual(unknown["errorCode"], "broker_restarted")
         self.assertEqual(self.scheduler.metrics()["cancellations_unconfirmed"], 1)
+
+    def test_static_readiness_and_pinned_admission(self):
+        import os
+        request = self.http()
+        path = self.root / "bundles" / "research.json"
+        endpoint = "bundles/research/readiness"
+        secret = "private-callback-secret-789"
+        manifest = {"id": "research", "version": "1.0", "tools": [
+            {"name": "lookup", "http": {"url": "http://localhost/evidence",
+                                        "headers": {"Authorization": "env:SYNTHETIC_TOOL_TOKEN"}}}]}
+        with patch.dict(os.environ, {"SYNTHETIC_TOOL_TOKEN": secret}), patch.object(
+            self.services.pool, "checkout", side_effect=AssertionError("unexpected runtime")
+        ) as checkout:
+            def check(ready=False, suffix=""):
+                result = request(endpoint + suffix, method="GET")
+                self.assertEqual(result["ready"], ready, result)
+                self.assertNotIn(secret, str(result))
+                self.assertNotIn(str(self.root), str(result))
+                return result
+
+            check()
+            path.write_text("{bad")
+            check()
+            path.write_text(json.dumps(manifest).replace("localhost", "blocked.invalid"))
+            check()
+            path.write_text(json.dumps(manifest))
+            check(suffix="?configProfile=missing")
+            digest = check(True)["digest"]
+            self.assertIsNone(self.services.state.get_bundle_record("research"))
+            with patch.dict(os.environ, {"SYNTHETIC_TOOL_TOKEN": ""}):
+                self.assertEqual(check()["checks"]["requiredEnvironment"], "failed")
+            path.write_text(json.dumps(manifest | {"version": "2.0"}))
+            body = self.body | {"bundleId": "research", "expectedBundleDigest": digest}
+            error = request("threads/one/turns", body, status=409)
+            self.assertEqual(error["error"], "bundle_digest_mismatch")
+            self.assertEqual(error["actualDigest"], check(True)["digest"])
+            request("threads/one/turns/lookup", self.key, status=404)
+            checkout.assert_not_called()
+
+    def test_resource_changes_after_queue_and_idempotent_recovery(self):
+        root = self.root / "bundles"
+        skill = root / "expert"
+        skill.mkdir()
+        (skill / "SKILL.md").write_text("v1")
+        prompt = root / "instructions.txt"
+        manifest = root / "research.json"
+        manifest.write_text(json.dumps({"id": "research", "prompts": [{"path": str(prompt)}],
+            "skills": [{"name": "expert", "source": {"type": "mount", "path": str(skill)}}]}))
+        ready = lambda: self.scheduler.bundle_readiness("a", "research")
+        self.assertFalse(ready()["ready"])
+        prompt.write_text("first")
+        digest = ready()["digest"]
+        (skill / "file").write_text("changed")
+        self.assertNotEqual(digest, ready()["digest"])
+        self.scheduler.create_thread("a", {"threadId": "bound", "bundleId": "research"})
+        entered, release = threading.Event(), threading.Event()
+        dispatch = self.services.state.begin_dispatch
+
+        def hold(*args):
+            entered.set()
+            self.assertTrue(release.wait(5))
+            return dispatch(*args)
+
+        with patch.object(self.services.state, "begin_dispatch", side_effect=hold) as calls:
+            try:
+                first = self.scheduler.start_turn("a", "bound", self.body)
+                self.assertTrue(entered.wait(5))
+                body = self.body | {"idempotencyKey": "second", "mode": "queue",
+                                    "expectedBundleDigest": ready()["digest"]}
+                queued = self.scheduler.start_turn("a", "bound", body)
+                prompt.write_text("replacement")
+                self.assertNotEqual(body["expectedBundleDigest"], ready()["digest"])
+            finally:
+                release.set()
+            self.assertEqual(wait_turn(self.services, "a", "bound", first["turnId"])["status"], "completed")
+            failed = wait_turn(self.services, "a", "bound", queued["turnId"])
+            self.assertEqual(failed["errorCode"], "bundle_digest_mismatch")
+            self.assertIsNone(failed["finalReply"])
+            self.assertEqual(calls.call_count, 1)
+        manifest.rename(root / "removed")
+        self.assertFalse(ready()["ready"])
+        self.assertEqual(self.scheduler.start_turn("a", "bound", body)["turnId"], queued["turnId"])
+        with self.assertRaisesRegex(ConflictError, "bundle_unavailable"):
+            self.scheduler.start_turn("a", "bound", self.body | {"idempotencyKey": "new"})
+
+    def test_shared_principal_registration_resume_and_final_reply(self):
+        import os
+        from concurrent.futures import ThreadPoolExecutor
+        self.scheduler.create_thread("b", {"threadId": "one"})
+        with patch.dict(os.environ, {"FAKE_CODEX_RESPONSE_TEXT": "safe synthetic answer"}):
+            with ThreadPoolExecutor(2) as executor:
+                for key in ("first", "follow-up"):
+                    def submit(owner):
+                        result = self.scheduler.start_turn(owner, "one", self.body | {"idempotencyKey": key})
+                        return wait_turn(self.services, owner, "one", result["turnId"])
+                    turns = list(executor.map(submit, ("a", "b")))
+                    self.scheduler._wait_for_workers(5)
+                    self.assertNotEqual(turns[0]["turnId"], turns[1]["turnId"])
+                    for owner, turn in zip(("a", "b"), turns):
+                        self.assertEqual(turn["finalReply"], "safe synthetic answer")
+                        events = self.services.state.list_events(self.services.auth.hash_owner(owner), "one",
+                                                                 turn_id=turn["turnId"])
+                        for kind in ("thread.started" if key == "first" else "thread.resumed",
+                                     "message.completed", "turn.completed"):
+                            self.assertEqual([e["ambiguous"] for e in events if e["event_type"] == kind], [False], kind)
+
+    def test_completion_wins_after_intent_before_interrupt(self):
+        import os
+        from concurrent.futures import ThreadPoolExecutor
+        from test_broker import wait_interaction
+        self.config = replace(self.config, host_response_timeout_seconds=10)
+        with patch.dict(os.environ, {"FAKE_CODEX_REQUEST_APPROVAL": "1"}):
+            self.restart()
+            turn = self.scheduler.start_turn("a", "one", self.body)
+            interaction = wait_interaction(self.services, self.owner, "one")
+            entered, release = threading.Event(), threading.Event()
+
+            def hold(context):
+                entered.set()
+                self.assertTrue(release.wait(5))
+
+            with patch.object(self.scheduler, "_send_cancellation", hold), ThreadPoolExecutor(1) as executor:
+                cancel = executor.submit(self.scheduler.cancel_by_key, "a", "one", self.key)
+                try:
+                    self.assertTrue(entered.wait(5))
+                    self.assertEqual(self.scheduler.lookup_turn("a", "one", self.key)["cancellationOutcome"], "pending")
+                    self.scheduler.resolve_interaction("a", "one", turn["turnId"], interaction["interaction_id"],
+                                                       {"decision": "decline"})
+                    final = wait_turn(self.services, "a", "one", turn["turnId"])
+                    self.assertEqual(final["cancellationOutcome"], "completed")
+                    self.assertEqual(final["finalReply"], "hello")
+                finally:
+                    release.set()
+                self.assertEqual(cancel.result()["status"], "completed")
+
+    def test_final_reply_is_sanitized_and_ignores_commentary(self):
+        from codex_broker.scheduler import BrokerTurnContext
+        from codex_broker.security import REDACTED
+        secret = "sentinel-must-be-hidden-938"
+        self.services.sanitizer.register("test", secret)
+        with patch.object(self.scheduler, "_submit_work"):
+            turn = self.scheduler.start_turn("a", "one", self.body)
+        ctx = BrokerTurnContext(state=self.services.state, owner_hash=self.owner,
+            auth_principal_hash=turn["authPrincipalHash"], thread_id="one", turn_id=turn["turnId"],
+            codex_thread_id="native", product_correlation_id="r", debug_raw_events=False)
+        for text, phase, ambiguous in ((secret, "final_answer", False), ("comment", "commentary", False),
+                                       ("ambiguous", "final_answer", True)):
+            ctx.handle_notification("item/completed", {"item": {"type": "agentMessage", "id": "test",
+                                    "text": text, "phase": phase}}, ambiguous=ambiguous)
+        ctx.handle_notification("turn/completed", {"turn": {"status": "completed"}}, ambiguous=False)
+        self.scheduler._persist_context_terminal(ctx)
+        self.assertEqual(self.scheduler.lookup_turn("a", "one", self.key)["finalReply"], REDACTED)
+        self.assertEqual(self.services.state._conn.execute("select final_reply from turns").fetchone()[0], REDACTED)

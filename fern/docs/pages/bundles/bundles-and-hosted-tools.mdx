@@ -72,7 +72,7 @@ For each turn that uses a bundle, the broker materializes a temporary overlay:
   AGENTS.md
   .agents/skills/<skill-name>/SKILL.md  # verified per-turn snapshot
   .codex/config.toml
-  prompts/<prompt-name>.<ext> -> mounted prompt file
+  prompts/<prompt-name>.<ext>  # per-turn copy
   tool-adapters.json
 ```
 
@@ -126,7 +126,7 @@ Only mounted skills are supported. The path must be under an allowed bundle root
 }
 ```
 
-Prompt paths must be files under an allowed bundle root. The broker links them into the overlay and injects their text before the host turn input. Prefer skills for reusable workflow behavior; use prompts for legacy instructions that still need direct text injection.
+Prompt paths must be files under an allowed bundle root. The broker copies UTF-8 prompts (up to 8 MiB each) into the overlay and injects the copied text before the host turn input. Prefer skills for reusable workflow behavior; use prompts for legacy instructions that still need direct text injection.
 
 ## MCP servers
 
@@ -266,3 +266,36 @@ Return an MCP tool result shape when the host needs structured output, artifacts
 ```
 
 HTTP error responses become tool errors for Codex. The response body is exposed as the error text.
+
+## Check and pin a mounted bundle
+
+Call the authenticated `GET /v1/owners/{ownerId}/bundles/{bundleId}/readiness?configProfile=default`.
+HTTP 200 reports `ready`, static `checks`, and `connectivity: "untested"`.
+Check `ready` before using the digest. A missing or malformed manifest,
+disallowed URL, unavailable resource, profile restriction, missing environment
+value or incompatible sandbox policy yields false. The manifest check includes
+tool policy and reference resolution. Later checks can remain unchecked.
+This operation reads the mount without creating a thread, recording a bundle,
+starting Codex or calling a tool. Check /readyz, authentication, model access
+and external connectivity separately.
+
+Pin an independently reviewed lowercase SHA-256 value in `expectedBundleDigest`
+on a reject or queue submission. A mismatch returns HTTP 409
+`bundle_digest_mismatch` with `bundleId`, `expectedDigest`, and `actualDigest`.
+An unreadable bundle returns 409 `bundle_unavailable`. No turn is accepted.
+Broker also checks the actual per-turn copies against the accepted digest
+before launching Codex, even without a caller pin. If the mount changes while
+queued, poll the original turn for failure. An identical accepted retry
+recovers its original execution, including the original digest.
+
+The manifest hash uses the same compact, order-preserving JSON serialization
+as request fingerprints. For a manifest without skills or prompts it is the
+execution digest. Otherwise hash the compact JSON array
+`["broker-bundle-v1",manifestHash,skillHashes,promptHashes]`. Hashes are
+lowercase hex in declaration order. Prompt hashes cover the original bytes.
+Skill snapshot v3 covers the entire sorted tree including supporting files,
+relative names, entry types, effective permissions and file content hashes.
+See `snapshot_skill_directory` for the binary encoding. The digest excludes
+environment values, external services, executable contents outside skills,
+workspace contents and profile defaults. Pin those independently and mount
+trusted resources read-only. Inline upload receipts identify the manifest.

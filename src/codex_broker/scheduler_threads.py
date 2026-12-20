@@ -183,6 +183,7 @@ def public_turn(turn: dict[str, Any], *, usage: dict[str, Any] | None = None) ->
             outcome = "unknown"
     return {
         "terminal": terminal,
+        "finalReply": turn.get("final_reply"),
         "cancellationRequested": bool(turn.get("cancel_requested")),
         "cancellationOutcome": outcome,
         "threadId": turn["thread_id"],

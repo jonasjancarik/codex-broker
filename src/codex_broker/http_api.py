@@ -19,6 +19,7 @@ from .config import BrokerConfig
 from .events import public_broker_event
 from .identity import AuthPrincipalPolicyError
 from .scheduler import ActiveTurnError, ConflictError, NotFoundError, TurnScheduler
+from .scheduler_errors import DigestMismatch
 from .services import BrokerServices, serve
 from .util import ensure_dir, json_dumps, json_log
 
@@ -44,6 +45,8 @@ def metric_path_template(path: str) -> str:
         return "/".join(segments)
     if len(segments) >= 4 and segments[:2] == ["v1", "owners"]:
         templated = ["v1", "owners", "ownerId", *segments[3:]]
+        if len(templated) >= 5 and templated[3] == "bundles":
+            templated[4] = "bundleId"
         if len(templated) >= 5 and templated[3] == "threads":
             templated[4] = "threadId"
         if len(templated) >= 7 and templated[5] == "turns":
@@ -116,6 +119,8 @@ class BrokerHandler(BaseHTTPRequestHandler):
             self.close_connection = True
         except ActiveTurnError as exc:
             self._json({"error": str(exc) or "active_turn_exists"}, HTTPStatus.CONFLICT)
+        except DigestMismatch as exc:
+            self._json({"error": str(exc), **exc.details}, HTTPStatus.CONFLICT)
         except ConflictError as exc:
             self._json({"error": str(exc)}, HTTPStatus.CONFLICT)
         except NotFoundError as exc:
@@ -145,6 +150,9 @@ class BrokerHandler(BaseHTTPRequestHandler):
             )
 
     def _owner_route(self, method: str, tail: list[str], owner_id: str, query: dict[str, list[str]]) -> None:
+        if method == "GET" and len(tail) == 3 and tail[0] == "bundles" and tail[2] == "readiness":
+            self._json(self.broker.scheduler.bundle_readiness(owner_id, tail[1], query.get("configProfile", ["default"])[0]))
+            return
         if tail[:1] == ["auth"]:
             self._auth_route(method, tail[1:], owner_id, query)
             return
