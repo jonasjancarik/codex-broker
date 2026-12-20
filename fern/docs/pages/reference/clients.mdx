@@ -291,3 +291,12 @@ TypeScript also exposes `bundleReadiness(ownerId, bundleId, configProfile)`.
 Handle HTTP errors and pending outcomes according to the
 [host recovery contract](../integrations/host-integration.mdx#recover-a-submission).
 A missing lookup alone cannot prevent a delayed submission.
+
+## Thread deletion
+
+In Python call `client.delete_thread(owner_id, thread_id)` and
+`client.get_deletion(owner_id, receipt["deletionId"])`. In TypeScript use
+`await client.deleteThread(ownerId, threadId)` and
+`await client.getDeletion(ownerId, receipt.deletionId)`. Only a
+`completed` receipt verifies logical cleanup. Keep an incomplete receipt
+and review [the remaining categories](../integrations/host-integration.mdx#delete-a-thread).

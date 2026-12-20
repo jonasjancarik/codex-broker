@@ -130,6 +130,17 @@ export interface TurnUsage {
   modelContextWindow: number;
 }
 
+export interface ThreadDeletion {
+  deletionId: string;
+  status: "pending" | "completed" | "incomplete";
+  createdAt: string;
+  completedAt: string | null;
+  scope: "broker_records_and_native_session";
+  remainingData: string[];
+  retainedMetadata: string[];
+  retryable: boolean;
+}
+
 export interface BundleReadiness {
   bundleId: string;
   version?: string | null;
@@ -323,6 +334,14 @@ export class CodexBrokerClient {
 
   getThread(ownerId: string, threadId: string): Promise<BrokerThread> {
     return this.request("GET", `/v1/owners/${enc(ownerId)}/threads/${enc(threadId)}`);
+  }
+
+  deleteThread(ownerId: string, threadId: string): Promise<ThreadDeletion> {
+    return this.request("DELETE", `/v1/owners/${enc(ownerId)}/threads/${enc(threadId)}`);
+  }
+
+  getDeletion(ownerId: string, deletionId: string): Promise<ThreadDeletion> {
+    return this.request("GET", `/v1/owners/${enc(ownerId)}/deletions/${enc(deletionId)}`);
   }
 
   archiveThread(ownerId: string, threadId: string): Promise<BrokerThread> {

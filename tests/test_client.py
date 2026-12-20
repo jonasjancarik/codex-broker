@@ -28,6 +28,17 @@ class FakeResponse:
 
 
 class CodexBrokerClientTests(unittest.TestCase):
+    def test_deletion_and_receipt_use_encoded_owner_scope(self):
+        client = CodexBrokerClient("http://broker", "internal")
+        with patch("urllib.request.urlopen", return_value=FakeResponse(b'{"status":"pending"}')) as send:
+            self.assertEqual(client.delete_thread("a/b", "one/two")["status"], "pending")
+            client.get_deletion("a/b", "del/1")
+        delete, receipt = [call.args[0] for call in send.call_args_list]
+        self.assertEqual(delete.get_method(), "DELETE")
+        self.assertEqual(delete.full_url, "http://broker/v1/owners/a%2Fb/threads/one%2Ftwo")
+        self.assertEqual(receipt.get_method(), "GET")
+        self.assertEqual(receipt.full_url, "http://broker/v1/owners/a%2Fb/deletions/del%2F1")
+
     def test_recovery_requests_keep_keys_out_of_urls(self):
         client = CodexBrokerClient("http://broker", "internal")
         with patch("urllib.request.urlopen", return_value=FakeResponse(b"{}")) as send:

@@ -239,6 +239,12 @@ class CodexBrokerClient:
     def get_thread(self, owner_id: str, thread_id: str) -> dict[str, Any]:
         return self._request("GET", f"/v1/owners/{quote(owner_id)}/threads/{quote(thread_id)}")
 
+    def delete_thread(self, owner_id: str, thread_id: str) -> dict[str, Any]:
+        return self._request("DELETE", f"/v1/owners/{quote(owner_id)}/threads/{quote(thread_id)}")
+
+    def get_deletion(self, owner_id: str, deletion_id: str) -> dict[str, Any]:
+        return self._request("GET", f"/v1/owners/{quote(owner_id)}/deletions/{quote(deletion_id)}")
+
     def archive_thread(self, owner_id: str, thread_id: str) -> dict[str, Any]:
         return self._request("POST", f"/v1/owners/{quote(owner_id)}/threads/{quote(thread_id)}/archive", {})
 
