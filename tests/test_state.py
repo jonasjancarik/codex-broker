@@ -233,10 +233,32 @@ class StateStoreTests(unittest.TestCase):
             state = StateStore(path)
             state.close()
             with sqlite3.connect(path) as connection:
-                self.assertEqual(connection.execute("pragma user_version").fetchone()[0], 4)
-                connection.execute("pragma user_version = 5")
+                self.assertEqual(connection.execute("pragma user_version").fetchone()[0], 5)
+                connection.execute("pragma user_version = 6")
             with self.assertRaisesRegex(RuntimeError, "incompatible"):
                 StateStore(path)
+
+    def test_upgrade_released_and_both_development_schemas(self):
+        for version, missing in ((3, ("comparison_hash", "cancel_requested", "dispatch_started",
+                                      "interrupt_confirmed", "final_reply")),
+                                 (4, ("interrupt_confirmed",)), (4, ())):
+            with self.subTest(version=version, missing=missing), tempfile.TemporaryDirectory() as tmp:
+                path = config_for(Path(tmp)).state_db_path
+                with StateStore(path) as state:
+                    thread, turn = self._thread_and_turn(state)
+                    with state._conn:
+                        for column in missing:
+                            state._conn.execute(f"alter table turns drop column {column}")
+                        if version == 3:
+                            state._conn.execute("drop table blocked_turn_keys")
+                        state._conn.execute(f"pragma user_version={version}")
+                with StateStore(path) as migrated:
+                    found = migrated.get_turn("owner_hash", thread["thread_id"], turn["turn_id"])
+                    self.assertEqual(found["input"], turn["input"])
+                    self.assertEqual(found["interrupt_confirmed"], 0)
+                    self.assertEqual(migrated._conn.execute("pragma user_version").fetchone()[0], 5)
+                    if version == 3:
+                        self.assertEqual(found["dispatch_started"], 1)
 
     def test_previous_schema_is_rejected_without_migration(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_raw:

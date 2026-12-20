@@ -5,12 +5,12 @@ import sqlite3
 from .util import utc_now
 
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 
 def initialize_schema(connection: sqlite3.Connection) -> None:
     version = int(connection.execute("pragma user_version").fetchone()[0])
-    if version not in {0, 3, SCHEMA_VERSION}:
+    if version not in {0, 3, 4, SCHEMA_VERSION}:
         raise RuntimeError(
             f"State database schema version {version} is incompatible with this broker "
             f"(expected {SCHEMA_VERSION}); start with an empty data directory."
@@ -197,6 +197,12 @@ def initialize_schema(connection: sqlite3.Connection) -> None:
         connection.execute("alter table turns add column interrupt_confirmed integer not null default 0")
         connection.execute("alter table turns add column final_reply text")
         connection.execute("update turns set dispatch_started = 1 where status = 'running'")
+    if version == 4:
+        # Both development variants used v4, only the later one recorded
+        # explicit native interruption confirmation.
+        columns = {row[1] for row in connection.execute("pragma table_info(turns)")}
+        if "interrupt_confirmed" not in columns:
+            connection.execute("alter table turns add column interrupt_confirmed integer not null default 0")
     connection.execute("delete from audit_action_counts")
     connection.execute(
         "insert into audit_action_counts(action, count) select action, count(*) from audit_logs group by action"
