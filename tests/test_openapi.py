@@ -48,6 +48,11 @@ class OpenApiTests(unittest.TestCase):
             "/v1/chat/completions",
         ]:
             self.assertIn(path, paths)
+        receipt = "#/components/schemas/ThreadDeletion"
+        delete = paths["/v1/owners/{ownerId}/threads/{threadId}"]["delete"]
+        poll = paths["/v1/owners/{ownerId}/deletions/{deletionId}"]["get"]
+        for operation, status in ((delete, "202"), (delete, "200"), (poll, "200")):
+            self.assertEqual(operation["responses"][status]["content"]["application/json"]["schema"]["$ref"], receipt)
         components = document["components"]
         self.assertIn("brokerKey", components["securitySchemes"])
         self.assertIn("openaiCompatBearer", components["securitySchemes"])

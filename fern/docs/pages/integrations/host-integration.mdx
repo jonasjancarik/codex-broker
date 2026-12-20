@@ -237,8 +237,8 @@ alone determines which future submit is blocked. A missing thread returns
 200 with `turnId: null`, `status: "cancelled_before_create"`, `terminal: true`,
 `cancellationRequested: true` and `cancellationOutcome: "prevented"`.
 Subsequent creates and lookups receive 409 `cancelled_before_create`.
-Repeated cancellation returns the same receipt. These hashed keys have no
-timer. They outlive archive and history pruning. Expired accepted keys return
+Repeated cancellation returns the same receipt. These hashed keys outlive archive and history pruning by default.
+Thread deletion clears them. Operators can configure a finite protection window. Expired accepted keys return
 409 `idempotency_expired`, including on cancellation.
 
 For accepted turns this and `POST .../turns/{turnId}/interrupt` return 200
@@ -252,3 +252,86 @@ never confirmed). A crash after dispatch yields a failed turn with code
 cannot establish how many tokens the provider charged or revoke a tool's
 already delivered side effects. Keep independent callback authorization and
 reconcile uncertain outcomes before refunding.
+
+## Delete a thread
+
+Use an internal key and a server-selected owner. Stop new submissions and
+tool authorization for this thread first. Deletion is irreversible through
+Broker. It also removes the information needed for later accounting, so
+reconcile charges before deleting where possible.
+
+```http
+DELETE /v1/owners/owner-a/threads/chat-42
+Authorization: Bearer <internal-key>
+```
+
+A 202 means the thread is fenced while a worker stops. Poll
+`GET /v1/owners/owner-a/deletions/{deletionId}`. DELETE can also return
+200 immediately. Always inspect the receipt, including on 200.
+
+```json
+{
+  "deletionId": "del_example",
+  "status": "completed",
+  "scope": "broker_records_and_native_session",
+  "createdAt": "2026-12-20T12:00:00Z",
+  "completedAt": "2026-12-20T12:00:01Z",
+  "remainingData": [],
+  "retryable": false,
+  "retainedMetadata": ["deletion_receipt"]
+}
+```
+
+Repeated DELETE returns the same deletion ID and can retry outstanding
+cleanup. Unknown threads and receipts return 404. Once requested, ordinary
+thread routes return 404 and attempting to recreate that owner/thread pair
+returns 409 `thread_deleted`. Use a fresh ID for a new conversation.
+Queued work is discarded. A worker cannot claim dispatch after the deletion
+transaction commits. Previously dispatched work receives an interrupt request.
+Wait for the worker to detach. A disconnected stream, a stop request or even
+a completed deletion cannot undo previously delivered data or provider charges.
+
+| Status or remaining data | Host action |
+| --- | --- |
+| `pending` | Keep the local deletion job and poll again. |
+| `completed` | Broker verified logical cleanup within the stated scope. Complete any independent host cleanup. |
+| `incomplete` | Do not report complete deletion. Inspect all remaining categories. |
+| `turn_overlays` | Check storage permissions and retry. Broker refuses unexpected symlinks. |
+| `native_session` | A busy sibling, missing or replaced profile, conflicting mapping or CLI failure prevented verification. Retry with the original profile. |
+| `unidentified_native_session` | A native start was attempted without a recorded ID. Investigate separately. Broker cannot safely guess which session to delete. |
+| `host_workspace` | A turn allowed writes beyond the disposable overlay. Check host-owned files and artifacts separately. |
+
+Pending and retryable incomplete jobs resume at startup and on the service's
+one-minute sweep. GET only reads status. A non-retryable incomplete receipt
+records a limit of automatic cleanup. Keep the original receipt for support.
+
+### Storage inventory and guarantees
+
+- Broker removes scoped thread and turn content, inputs, resolved options,
+  final replies, normalized and raw events, tool calls and outputs, pending and
+  resolved interactions, approval records, thread audits and blocked keys.
+  Late callbacks cannot reinsert purged content. The retry inventory retains
+  necessary identifiers until cleanup finishes. The permanent receipt contains
+  owner and thread hashes, deletion ID, status, timestamps and category codes.
+  Use opaque identifiers throughout.
+- Broker removes owned per-turn overlays, including copied prompts, skills,
+  hosted adapter configuration and files written there. It never recursively
+  deletes caller workspaces, mounts, shared credentials or runtime homes.
+  Only the stored native ID under the original principal and profile instance
+  is eligible. Broker retires idle clients that loaded the thread, calls
+  `thread/delete` and verifies absence with `thread/read`. Busy shared clients
+  defer cleanup. Unrelated sessions and side chats are outside this operation.
+- SQLite deletion is logical. WAL, free pages, filesystem snapshots, replicas,
+  backups, application logs, CLI diagnostics and caches, host-managed artifacts,
+  shared home files, external tools and inference providers have separate
+  retention. The receipt gives no physical overwrite guarantee. Metrics retain
+  aggregate counts. Operator logs can include identifiers and runtime errors.
+  Apply independent access and expiry policies. For stronger guarantees isolate
+  writable homes, caches and temporary storage per conversation with separately
+  managed credential access, then retire that storage after draining workers.
+- For account closure, stop assignment, enumerate every thread generation from
+  the product's durable ledger, delete each under its owner, and reconcile
+  receipts before removing the mapping. Broker has no owner-wide deletion
+  endpoint. A full account operation would need a durable owner admission
+  lock, inventory of all thread generations and independently verified receipts.
+  Never log out a shared principal as part of removing one owner.

@@ -17,6 +17,7 @@ from .app_server import AppServerClient, AppServerError, AppServerPool
 from .auth import AuthManager
 from .bundles import BundleError, BundleRegistry, ResolvedBundle
 from .config import BrokerConfig
+from .deletion import ThreadDeletion
 from .events import normalize_app_server_event, normalize_token_usage
 from .openai_protocol import TOOL_CALL_EVENT
 from .runtime_errors import (
@@ -484,6 +485,7 @@ class TurnScheduler:
         self._workers_lock = threading.RLock()
         self._metrics_lock = threading.Lock()
         self.continuations = Continuations(self)
+        self.deletions = ThreadDeletion(self)
         self._metrics = {
             "active_turns": 0,
             "queued_turns": 0,
@@ -657,6 +659,8 @@ class TurnScheduler:
                 raise ConflictError(blocked)
             return None
 
+        if thread["status"] == "deleting":
+            raise ConflictError("thread_deleted")
         scope = scheduler_threads.validate_turn_auth_binding(self, owner_id, thread, body)
         if existing := replay():
             return existing
@@ -828,6 +832,8 @@ class TurnScheduler:
         key = self._turn_key(body)
         owner_hash = self.auth.hash_owner(owner_id)
         with self._gates_lock:
+            if self.state.deletion_for_thread(owner_hash, thread_id):
+                raise ConflictError("thread_deleted")
             if not self.state.get_thread(owner_hash, thread_id):
                 raise NotFoundError("Thread not found.")
             turn = self.state.find_turn_by_idempotency(owner_hash, thread_id, key)
@@ -919,6 +925,7 @@ class TurnScheduler:
             metrics["openai_tool_waiting_turns"] = sum(not r.claimed for r in self.continuations.records.values())
         metrics.update(self.pool.metrics())
         metrics.update(self.state.lifecycle_counts())
+        metrics.update(self.deletions.metrics())
         metrics["secret_replacements_total"] = self.sanitizer.replacement_count
         audit_counts = self.state.count_audit_actions()
         metrics["auth_starts"] = (
@@ -1069,6 +1076,8 @@ class TurnScheduler:
             )
         finally:
             self._advance_queue(work.owner_hash, work.thread_id)
+            if self.state.deletion_for_thread(work.owner_hash, work.thread_id):
+                self.deletions.finish(work.owner_hash, work.thread_id)
 
     def _work_done(self, future: Future[None]) -> None:
         with self._workers_lock:
@@ -1775,13 +1784,14 @@ class TurnScheduler:
             self._record_thread_security_provenance(context, params, result)
             client.register_thread_for_context(context, str(codex_thread_id))
             return str(codex_thread_id)
+        self.state.begin_native_start(context.owner_hash, context.thread_id)
         result = client.request("thread/start", params)
-        self._record_thread_security_provenance(context, params, result)
         thread_data = result.get("thread") if isinstance(result.get("thread"), dict) else {}
         codex_thread_id = str(thread_data.get("id") or "")
         if not codex_thread_id:
             raise AppServerError("App Server did not return a thread id.")
         client.register_thread_for_context(context, codex_thread_id)
+        self._record_thread_security_provenance(context, params, result)
         return codex_thread_id
 
     def _record_thread_security_provenance(
@@ -1931,7 +1941,12 @@ class TurnScheduler:
         return gate
 
     def _active_context(self, owner_hash: str, thread_id: str) -> BrokerTurnContext | None:
-        return self._gate(owner_hash, thread_id).active_context
+        # Steering (both routes) and interaction resolutions must stop as
+        # soon as the deletion request commits.
+        with self._gates_lock:
+            if self.state.deletion_for_thread(owner_hash, thread_id):
+                return None
+            return self._gate_locked(owner_hash, thread_id).active_context
 
     def _steer_active(self, owner_hash: str, thread_id: str, input_items: list[dict[str, Any]]) -> dict[str, Any] | None:
         active = self._active_context(owner_hash, thread_id)

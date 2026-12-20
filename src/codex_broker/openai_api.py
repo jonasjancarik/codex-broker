@@ -164,6 +164,8 @@ def _handle_response_resource(
         raise not_found("No compatible response was found.")
     response_id = parts[0]
     turn = _find_response(handler.broker, binding, response_id)
+    if handler.broker.state.deletion_for_thread(turn["owner_hash"], turn["thread_id"]):
+        raise not_found("No compatible response was found.")
     if method == "GET" and len(parts) == 1:
         handler._json(response_object(turn, _turn_events(handler.broker, binding, turn)))
         return True
@@ -418,7 +420,7 @@ def _wait_for_terminal(
     owner_hash = services.auth.hash_owner(binding.owner_id)
     while True:
         turn = services.state.get_turn(owner_hash, thread_id, turn_id)
-        if not turn:
+        if not turn or services.state.deletion_for_thread(owner_hash, thread_id):
             raise not_found("No compatible response was found.")
         if is_terminal(turn):
             return turn
@@ -458,6 +460,9 @@ def _stream_response(handler: Any, binding: OpenAICompatBinding, public_turn: di
     after = 0
     started_items: set[str] = set()
     while True:
+        if handler.broker.state.deletion_for_thread(owner_hash, thread_id):
+            _finish_sse(handler)
+            return
         events = handler.broker.state.list_events(owner_hash, thread_id, after=after, turn_id=turn_id, limit=100)
         for event in events:
             after = int(event["id"])
@@ -634,6 +639,9 @@ def _stream_chat(
     after = 0
     tool_call_count = 0
     while True:
+        if handler.broker.state.deletion_for_thread(owner_hash, thread_id):
+            _finish_sse(handler)
+            return
         events = handler.broker.state.list_events(owner_hash, thread_id, after=after, turn_id=turn_id, limit=100)
         for event in events:
             after = int(event["id"])

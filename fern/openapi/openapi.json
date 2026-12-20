@@ -2143,6 +2143,64 @@
         },
         "type": "object"
       },
+      "ThreadDeletion": {
+        "properties": {
+          "completedAt": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "deletionId": {
+            "type": "string"
+          },
+          "remainingData": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "retainedMetadata": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "retryable": {
+            "type": "boolean"
+          },
+          "scope": {
+            "enum": [
+              "broker_records_and_native_session"
+            ],
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "completed",
+              "incomplete"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "deletionId",
+          "status",
+          "createdAt",
+          "completedAt",
+          "remainingData",
+          "retainedMetadata",
+          "scope",
+          "retryable"
+        ],
+        "type": "object"
+      },
       "TokenUsageCounts": {
         "properties": {
           "cachedInputTokens": {
@@ -3393,6 +3451,46 @@
         "summary": "Check the mounted bundle without contacting tools or starting Codex"
       }
     },
+    "/v1/owners/{ownerId}/deletions/{deletionId}": {
+      "get": {
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ownerId"
+          },
+          {
+            "in": "path",
+            "name": "deletionId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreadDeletion"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Receipt not found"
+          }
+        },
+        "summary": "Read a thread deletion receipt"
+      }
+    },
     "/v1/owners/{ownerId}/threads": {
       "post": {
         "parameters": [
@@ -3445,6 +3543,59 @@
       }
     },
     "/v1/owners/{ownerId}/threads/{threadId}": {
+      "delete": {
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ownerId"
+          },
+          {
+            "$ref": "#/components/parameters/threadId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreadDeletion"
+                }
+              }
+            },
+            "description": "Check status for completed or incomplete cleanup"
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreadDeletion"
+                }
+              }
+            },
+            "description": "Waiting for execution to stop"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Owner or credential not permitted"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Thread not found"
+          }
+        },
+        "summary": "Prevent further execution and delete a Broker thread and its native session"
+      },
       "get": {
         "parameters": [
           {

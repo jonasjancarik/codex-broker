@@ -23,10 +23,17 @@ class StateStore:
         self.sanitizer = sanitizer or SecretSanitizer()
         self._conn = sqlite3.connect(path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
+        self._conn.create_function("thread_hash", 1, state_transactions.key_digest, deterministic=True)
         self._lock = threading.RLock()
         self._events_condition = threading.Condition(self._lock)
         self._closed = False
         self._init_schema()
+        # Late callbacks must not recreate content after the purge commits.
+        for table in ("events", "pending_interactions", "audit_logs"):
+            self._conn.execute(f"""create temp trigger fence_{table} before insert on {table}
+                when new.thread_id is not null and exists (select 1 from deletions
+                where owner_hash=new.owner_hash and thread_hash=thread_hash(new.thread_id) and status!='pending')
+                begin select raise(ignore); end""")
         self._tighten_file_permissions()
 
     def _tighten_file_permissions(self) -> None:
@@ -165,6 +172,8 @@ class StateStore:
         caller_supplied_thread_id = thread_id is not None
         thread_id = thread_id or random_id("thr")
         with self._lock, self._conn:
+            if self.deletion_for_thread(owner_hash, thread_id):
+                raise ConflictError("thread_deleted")
             try:
                 self._conn.execute(
                     """
@@ -197,6 +206,31 @@ class StateStore:
                 raise
         return self.get_thread(owner_hash, thread_id) or {}
 
+    def deletion_overlays(self) -> set[str]:
+        with self._lock:
+            ids = {row[0] for row in self._conn.execute(
+                """select turn_id from turns join threads using(owner_hash,thread_id)
+                   where threads.status='deleting'""")}
+            for row in self._conn.execute("select overlays_json from deletions where thread_id is not null"):
+                ids.update(json_loads(row[0], []))
+            return ids
+
+    def deletion_for_thread(self, owner_hash: str, thread_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "select * from deletions where owner_hash=? and thread_hash=?",
+                (owner_hash, state_transactions.key_digest(thread_id)),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def begin_native_start(self, owner_hash: str, thread_id: str) -> None:
+        with self._lock, self._conn:
+            changed = self._conn.execute(
+                """update threads set native_start_pending=1 where owner_hash=? and thread_id=?
+                   and status!='deleting' and native_start_pending=0""", (owner_hash, thread_id))
+            if not changed.rowcount:
+                raise ConflictError("native_start_unresolved")
+
     def get_thread(self, owner_hash: str, thread_id: str) -> dict[str, Any] | None:
         with self._lock:
             row = self._conn.execute(
@@ -208,7 +242,7 @@ class StateStore:
     def archive_thread(self, owner_hash: str, thread_id: str) -> dict[str, Any] | None:
         with self._lock, self._conn:
             self._conn.execute(
-                "update threads set status = 'archived', updated_at = ? where owner_hash = ? and thread_id = ?",
+                "update threads set status = 'archived', updated_at = ? where owner_hash = ? and thread_id = ? and status!='deleting'",
                 (utc_now(), owner_hash, thread_id),
             )
         return self.get_thread(owner_hash, thread_id)
@@ -216,7 +250,7 @@ class StateStore:
     def set_codex_thread_id(self, owner_hash: str, thread_id: str, codex_thread_id: str) -> None:
         with self._lock, self._conn:
             self._conn.execute(
-                "update threads set codex_thread_id = ?, updated_at = ? where owner_hash = ? and thread_id = ?",
+                "update threads set codex_thread_id = ?, native_start_pending=0, updated_at = ? where owner_hash = ? and thread_id = ?",
                 (codex_thread_id, utc_now(), owner_hash, thread_id),
             )
 
@@ -241,8 +275,8 @@ class StateStore:
         # also protects the late insert in create_turn.
         with self._lock, self._conn:
             self._conn.execute(
-                "insert or ignore into blocked_turn_keys values (?, ?, ?, 'cancelled_before_create')",
-                (owner_hash, thread_id, state_transactions.key_digest(key)),
+                "insert or ignore into blocked_turn_keys values (?, ?, ?, 'cancelled_before_create', ?)",
+                (owner_hash, thread_id, state_transactions.key_digest(key), utc_now()),
             )
 
     def request_cancellation(self, owner_hash: str, thread_id: str, turn_id: str) -> dict[str, Any] | None:
@@ -263,7 +297,9 @@ class StateStore:
             return self._conn.execute(
                 """update turns set dispatch_started=1, status='running', started_at=?, updated_at=?
                    where owner_hash=? and thread_id=? and turn_id=? and status='starting'
-                   and cancel_requested=0 and dispatch_started=0""",
+                   and cancel_requested=0 and dispatch_started=0
+                   and exists (select 1 from threads where threads.owner_hash=turns.owner_hash
+                       and threads.thread_id=turns.thread_id and threads.status!='deleting')""",
                 (now, now, owner_hash, thread_id, turn_id),
             ).rowcount == 1
 
@@ -313,6 +349,8 @@ class StateStore:
         now = utc_now()
         turn_id = random_id("turn")
         with self._lock, self._conn:
+            if self.deletion_for_thread(owner_hash, thread_id):
+                raise ConflictError("thread_deleted")
             if idempotency_key:
                 blocked = self.blocked_key(owner_hash, thread_id, idempotency_key)
                 if blocked:
@@ -365,6 +403,13 @@ class StateStore:
                     now,
                 ),
             )
+            sandbox = (resolved_options or {}).get("sandbox")
+            external_write = sandbox == "danger-full-access" or (
+                sandbox == "workspace-write" and (cwd is not None or not bundle_id)
+            )
+            self._conn.execute("""update threads set updated_at=?, external_write=max(external_write,?)
+                               where owner_hash=? and thread_id=?""",
+                               (now, int(external_write), owner_hash, thread_id))
         result = self.get_turn(owner_hash, thread_id, turn_id) or {}
         result["_created"] = True
         return result
@@ -478,7 +523,7 @@ class StateStore:
                     utc_now(),
                 ),
             )
-            event_id = int(cursor.lastrowid)
+            event_id = int(cursor.lastrowid) if cursor.rowcount else 0
             self._events_condition.notify_all()
             return event_id
 
@@ -863,6 +908,8 @@ class StateStore:
                 created_at,
             ),
         )
+        if not cursor.rowcount:
+            return 0
         self._conn.execute(
             """
             insert into audit_action_counts(action, count) values (?, 1)

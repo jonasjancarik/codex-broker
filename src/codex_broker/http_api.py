@@ -45,6 +45,8 @@ def metric_path_template(path: str) -> str:
         return "/".join(segments)
     if len(segments) >= 4 and segments[:2] == ["v1", "owners"]:
         templated = ["v1", "owners", "ownerId", *segments[3:]]
+        if len(templated) >= 5 and templated[3] == "deletions":
+            templated[4] = "deletionId"
         if len(templated) >= 5 and templated[3] == "bundles":
             templated[4] = "bundleId"
         if len(templated) >= 5 and templated[3] == "threads":
@@ -158,6 +160,9 @@ class BrokerHandler(BaseHTTPRequestHandler):
         if method == "GET" and len(tail) == 3 and tail[0] == "bundles" and tail[2] == "readiness":
             self._json(self.broker.scheduler.bundle_readiness(owner_id, tail[1], query.get("configProfile", ["default"])[0]))
             return
+        if method == "GET" and len(tail) == 2 and tail[0] == "deletions":
+            self._json(self.broker.scheduler.deletions.get(owner_id, tail[1]))
+            return
         if tail[:1] == ["auth"]:
             self._auth_route(method, tail[1:], owner_id, query)
             return
@@ -201,6 +206,14 @@ class BrokerHandler(BaseHTTPRequestHandler):
             self._json({"error": "not_found"}, HTTPStatus.NOT_FOUND)
             return
         thread_id = tail[0]
+        if method == "DELETE" and len(tail) == 1:
+            if not self.broker.config.internal_key:
+                raise AuthPrincipalPolicyError("Thread deletion requires an internal key.")
+            result = self.broker.scheduler.deletions.delete(owner_id, thread_id)
+            self._json(result, HTTPStatus.ACCEPTED if result["status"] == "pending" else HTTPStatus.OK)
+            return
+        if self.broker.state.deletion_for_thread(self.broker.auth.hash_owner(owner_id), thread_id):
+            raise NotFoundError("Thread not found.")
         if method == "GET" and len(tail) == 1:
             self._json(self.broker.scheduler.get_thread(owner_id, thread_id))
             return
@@ -313,6 +326,9 @@ class BrokerHandler(BaseHTTPRequestHandler):
         self.end_headers()
         last_heartbeat = time.monotonic()
         while True:
+            if self.broker.state.deletion_for_thread(owner_hash, thread_id):
+                self.close_connection = True
+                return
             events = self.broker.state.list_events(owner_hash, thread_id, after=after, turn_id=turn_id, limit=100)
             for event in events:
                 after = int(event["id"])
@@ -574,7 +590,26 @@ def openapi_document() -> dict[str, Any]:
                 }
             },
             "/v1/owners/{ownerId}/threads/{threadId}": {
-                "get": {"parameters": [owner_param, thread_param], "responses": {"200": json_response(ref("Thread"))}}
+                "get": {"parameters": [owner_param, thread_param], "responses": {"200": json_response(ref("Thread"))}},
+                "delete": {
+                    "summary": "Prevent further execution and delete a Broker thread and its native session",
+                    "parameters": [owner_param, thread_param],
+                    "responses": {
+                        "200": json_response(ref("ThreadDeletion"), "Check status for completed or incomplete cleanup"),
+                        "202": json_response(ref("ThreadDeletion"), "Waiting for execution to stop"),
+                        "403": json_response(ref("Error"), "Owner or credential not permitted"),
+                        "404": json_response(ref("Error"), "Thread not found"),
+                    },
+                },
+            },
+            "/v1/owners/{ownerId}/deletions/{deletionId}": {
+                "get": {
+                    "summary": "Read a thread deletion receipt",
+                    "parameters": [owner_param, {"name": "deletionId", "in": "path", "required": True,
+                                                "schema": {"type": "string"}}],
+                    "responses": {"200": json_response(ref("ThreadDeletion")),
+                                  "404": json_response(ref("Error"), "Receipt not found")},
+                }
             },
             "/v1/owners/{ownerId}/threads/{threadId}/archive": {
                 "post": {
@@ -910,6 +945,21 @@ def openapi_document() -> dict[str, Any]:
                         "webSearch": {"type": "string"},
                         "modelVerbosity": {"type": "string"},
                         "imageGeneration": {"type": "boolean"},
+                    },
+                },
+                "ThreadDeletion": {
+                    "type": "object",
+                    "required": ["deletionId", "status", "createdAt", "completedAt", "remainingData",
+                                 "retainedMetadata", "scope", "retryable"],
+                    "properties": {
+                        "deletionId": {"type": "string"},
+                        "status": {"type": "string", "enum": ["pending", "completed", "incomplete"]},
+                        "createdAt": {"type": "string", "format": "date-time"},
+                        "completedAt": {"type": ["string", "null"], "format": "date-time"},
+                        "remainingData": {"type": "array", "items": {"type": "string"}},
+                        "retainedMetadata": {"type": "array", "items": {"type": "string"}},
+                        "scope": {"type": "string", "enum": ["broker_records_and_native_session"]},
+                        "retryable": {"type": "boolean"},
                     },
                 },
                 "BundleReadiness": {

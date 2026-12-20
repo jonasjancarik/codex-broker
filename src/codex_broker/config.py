@@ -217,6 +217,8 @@ class BrokerConfig:
     config_profiles: dict[str, dict[str, Any]] = field(default_factory=dict)
     auth_principal_mappings: dict[str, str] = field(default_factory=dict)
     require_owner_mapping: bool = False
+    thread_retention_seconds: int = 0
+    tombstone_retention_seconds: int = 0
     client_name: str = "codex_broker"
     client_title: str = "Codex Broker"
     client_version: str = __version__
@@ -256,6 +258,10 @@ class BrokerConfig:
             raise ValueError("CODEX_BROKER_INLINE_BUNDLE_MAX_BYTES must be greater than zero.")
         if self.hosted_tool_max_response_bytes <= 0:
             raise ValueError("CODEX_BROKER_HOSTED_TOOL_MAX_RESPONSE_BYTES must be greater than zero.")
+        if self.thread_retention_seconds < 0 or self.tombstone_retention_seconds < 0:
+            raise ValueError("Thread and tombstone retention must be zero or greater.")
+        if self.thread_retention_seconds and not self.internal_key:
+            raise ValueError("Automatic thread deletion requires an internal key.")
         if self.history_retention_seconds < 0:
             raise ValueError("CODEX_BROKER_HISTORY_RETENTION_SECONDS must be zero or greater.")
         if self.max_events_per_turn <= 0:
@@ -362,6 +368,8 @@ class BrokerConfig:
             config_profiles=_config_profiles(),
             auth_principal_mappings=_auth_principal_mappings(),
             require_owner_mapping=_strict_owners(),
+            thread_retention_seconds=_int_env("CODEX_BROKER_THREAD_RETENTION_SECONDS", 0),
+            tombstone_retention_seconds=_int_env("CODEX_BROKER_TOMBSTONE_RETENTION_SECONDS", 0),
             max_queued_turns=_int_env("CODEX_BROKER_MAX_QUEUED_TURNS", 1000),
             hosted_tool_max_response_bytes=_int_env(
                 "CODEX_BROKER_HOSTED_TOOL_MAX_RESPONSE_BYTES",

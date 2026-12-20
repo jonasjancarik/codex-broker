@@ -233,15 +233,15 @@ class StateStoreTests(unittest.TestCase):
             state = StateStore(path)
             state.close()
             with sqlite3.connect(path) as connection:
-                self.assertEqual(connection.execute("pragma user_version").fetchone()[0], 5)
-                connection.execute("pragma user_version = 6")
+                self.assertEqual(connection.execute("pragma user_version").fetchone()[0], 6)
+                connection.execute("pragma user_version = 7")
             with self.assertRaisesRegex(RuntimeError, "incompatible"):
                 StateStore(path)
 
     def test_upgrade_released_and_both_development_schemas(self):
         for version, missing in ((3, ("comparison_hash", "cancel_requested", "dispatch_started",
                                       "interrupt_confirmed", "final_reply")),
-                                 (4, ("interrupt_confirmed",)), (4, ())):
+                                 (4, ("interrupt_confirmed",)), (4, ()), (5, ())):
             with self.subTest(version=version, missing=missing), tempfile.TemporaryDirectory() as tmp:
                 path = config_for(Path(tmp)).state_db_path
                 with StateStore(path) as state:
@@ -249,14 +249,19 @@ class StateStoreTests(unittest.TestCase):
                     with state._conn:
                         for column in missing:
                             state._conn.execute(f"alter table turns drop column {column}")
+                        state._conn.execute("alter table threads drop column native_start_pending")
+                        state._conn.execute("alter table threads drop column external_write")
+                        state._conn.execute("drop index blocked_key_age")
+                        state._conn.execute("alter table blocked_turn_keys drop column created_at")
                         if version == 3:
                             state._conn.execute("drop table blocked_turn_keys")
+                        state._conn.execute("drop table deletions")
                         state._conn.execute(f"pragma user_version={version}")
                 with StateStore(path) as migrated:
                     found = migrated.get_turn("owner_hash", thread["thread_id"], turn["turn_id"])
                     self.assertEqual(found["input"], turn["input"])
                     self.assertEqual(found["interrupt_confirmed"], 0)
-                    self.assertEqual(migrated._conn.execute("pragma user_version").fetchone()[0], 5)
+                    self.assertEqual(migrated._conn.execute("pragma user_version").fetchone()[0], 6)
                     if version == 3:
                         self.assertEqual(found["dispatch_started"], 1)
 

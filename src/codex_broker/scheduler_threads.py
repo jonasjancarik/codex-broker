@@ -62,6 +62,8 @@ def _create_thread_locked(
     config_profile_config = scheduler._config_profile_config(config_profile)
     host_app = _optional_text(body.get("hostApp"))
     if requested_thread_id:
+        if scheduler.state.deletion_for_thread(scope.owner_hash, requested_thread_id):
+            raise ConflictError("thread_deleted")
         existing = scheduler.state.get_thread(scope.owner_hash, requested_thread_id)
         if existing:
             validate_thread_auth_binding(scheduler, scope, existing, profile)

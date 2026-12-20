@@ -214,7 +214,7 @@ Example turn create:
 
 Use `idempotencyKey` with reject or queue mode. Replaying the same request under the same owner and thread returns the original turn. Changed requests conflict. A read-only lookup recovers a lost response. Cancel by key to prevent delayed submissions. Check `terminal`, `cancellationOutcome` and `finalReply` before settling a reservation. See [recovery semantics](fern/docs/pages/integrations/host-integration.mdx#recover-a-submission).
 
-For reviewed mounted bundles, check readiness and send the independently pinned `expectedBundleDigest`. See [digest coverage](fern/docs/pages/bundles/bundles-and-hosted-tools.mdx#check-and-pin-a-mounted-bundle). Before upgrading from 0.13.21, back up the stopped data directory. Startup migrates schema 3 to 5 and older images cannot read the upgraded database.
+For reviewed mounted bundles, check readiness and send the independently pinned `expectedBundleDigest`. See [digest coverage](fern/docs/pages/bundles/bundles-and-hosted-tools.mdx#check-and-pin-a-mounted-bundle). Before upgrading from 0.13.21, back up the stopped data directory. Startup migrates schemas 3–5 to 6 and older images cannot read the upgraded database.
 
 Native turns forward ordered text and image input items to Codex. Inline images
 use a base64 data URL; a native `localImage` item may instead name a path that
@@ -326,6 +326,8 @@ Core endpoints:
 - `GET /v1/owners/{ownerId}/threads/{threadId}/turns/{turnId}`
 - `POST /v1/owners/{ownerId}/threads/{threadId}/turns/{turnId}/steer`
 - `GET /v1/owners/{ownerId}/bundles/{bundleId}/readiness`
+- `DELETE /v1/owners/{ownerId}/threads/{threadId}`
+- `GET /v1/owners/{ownerId}/deletions/{deletionId}`
 - `POST /v1/owners/{ownerId}/threads/{threadId}/turns/lookup`
 - `POST /v1/owners/{ownerId}/threads/{threadId}/turns/cancel-by-key`
 - `POST /v1/owners/{ownerId}/threads/{threadId}/turns/{turnId}/interrupt`
@@ -395,6 +397,8 @@ context window. The same update is streamed as `turn.usage.updated`. Usage is
 
 Set `CODEX_BROKER_AUTH_PRINCIPAL_MAP_JSON` or `CODEX_BROKER_AUTH_PRINCIPAL_MAP_FILE` to define the trusted owner-to-principal mapping. For example, `{"team-a":"shared-codex","team-b":"shared-codex"}` gives two isolated broker owners one shared Codex account. Clients may omit `authPrincipalId`; if they send it, it is only an assertion and must exactly match policy or the broker returns `403`. Never expose the broker key or raw owner/principal selection directly to browsers or other untrusted clients.
 
+Set `CODEX_BROKER_REQUIRE_OWNER_MAPPING=true` to deny owners absent from the map, including OpenAI-compatible bindings. Complete any [thread deletions](fern/docs/pages/integrations/host-integration.mdx#delete-a-thread) while the original profile is available. A completed receipt covers logical Broker and native session cleanup. Host files, provider retention, backups and physical storage require separate controls.
+
 To replace the upstream Codex account inside an existing profile safely:
 
 1. Quiesce work for every owner sharing that principal/profile.
@@ -452,6 +456,10 @@ CODEX_BROKER_SHUTDOWN_DRAIN_TIMEOUT_SECONDS=30
 # Optional JSON object keyed by configProfile name:
 # CODEX_BROKER_CONFIG_PROFILES_JSON={"review":{"model":"gpt-5","enabledBundles":["review-bundle"]}}
 # CODEX_BROKER_AUTH_PRINCIPAL_MAP_JSON={"team-a":"shared-codex","team-b":"shared-codex"}
+# CODEX_BROKER_REQUIRE_OWNER_MAPPING=true
+# Positive values opt into irreversible idle thread deletion and finite retry protection.
+# CODEX_BROKER_THREAD_RETENTION_SECONDS=0
+# CODEX_BROKER_TOMBSTONE_RETENTION_SECONDS=0
 ```
 
 ## Docker

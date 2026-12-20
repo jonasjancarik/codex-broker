@@ -156,6 +156,7 @@ The default data directory is `.data`; Docker deployments usually set it to `/da
 - app-server process diagnostics
 - user-scoped audit logs
 - pending interactions
+- hashed cancellation and expiry records, deletion receipts and outstanding cleanup inventories
 
 Restart recovery is conservative. Turns that were in progress before process death are failed because the app-server child that owned them is gone. Pending interactions are resolved with fallback responses so host UIs do not show stale prompts.
 
@@ -220,7 +221,7 @@ malicious MCP executable.
 
 `GET /v1/owners/{ownerId}/auth/models` uses the selected principal/profile child to call App Server `model/list`. The broker does not persist the catalog; it preserves advertised reasoning, modality, personality, visibility, upgrade, and service-tier fields in the HTTP response.
 
-Threads persist an immutable principal/profile/profile-instance binding. Deleting a profile changes the instance and fences old or queued work. Startup upgrades schema 3 (0.13.21) and both development variants of schema 4 to schema 5 in one transaction. Other nonempty versions are rejected. Back up the stopped data directory before upgrading. An older image requires its corresponding pre-upgrade backup.
+Threads persist an immutable principal/profile/profile-instance binding. Deleting a profile changes the instance and fences old or queued work. Startup upgrades schema 3 (0.13.21), both development variants of schema 4 and schema 5 to schema 6 in one transaction. Other nonempty versions are rejected. Back up the stopped data directory before upgrading. An older image requires its corresponding pre-upgrade backup.
 
 Idle children are closed after `CODEX_BROKER_POOL_IDLE_TTL_SECONDS`. Closed or crashed children are removed and restarted lazily on later work. Children with active turn contexts are not swept. When `CODEX_BROKER_MAX_POOLED_APP_SERVERS` is nonzero, new children evict the least-recently-used idle child at capacity; creation fails with explicit backpressure when every slot is active. Idle children whose MCP secret fingerprint has been replaced are retired immediately.
 

@@ -144,6 +144,7 @@ class AppServerClient:
         self._contexts_lock = threading.RLock()
         self._waiters: dict[int, JsonRpcWaiter] = {}
         self._contexts: set[TurnContext] = set()
+        self.loaded_threads: set[str] = set()
         self._contexts_by_thread: dict[str, TurnContext] = {}
         self._contexts_by_turn: dict[str, TurnContext] = {}
         self._pending_threads: dict[str, tuple[str, dict[str, Any]]] = {}
@@ -299,8 +300,11 @@ class AppServerClient:
                     self._contexts_by_turn.pop(key, None)
 
     def register_thread_for_context(self, context: TurnContext, codex_thread_id: str) -> None:
-        context.register_thread(codex_thread_id)
         with self._contexts_lock:
+            # Publish both registrations atomically to the notification reader.
+            context.register_thread(codex_thread_id)
+            if hasattr(self, "loaded_threads"):
+                self.loaded_threads.add(codex_thread_id)
             self._contexts_by_thread[codex_thread_id] = context
             pending = getattr(self, "_pending_threads", {}).pop(codex_thread_id, None)
             if pending:
@@ -654,6 +658,8 @@ class AppServerClient:
                 codex_turn_id=context.codex_turn_id,
                 timeout_seconds=timeout,
             )
+            if not row:
+                raise AppServerError("Interaction is no longer active.")
             interaction_id = str(row["interaction_id"])
         else:
             interaction_id = random_id("int")
@@ -907,6 +913,19 @@ class AppServerPool:
                 gate.users -= 1
                 if gate.users == 0 and self._creation_locks.get(key) is gate:
                     self._creation_locks.pop(key, None)
+
+    def retire_thread_clients(self, principal: str, profile: str, native_id: str) -> bool:
+        # Never evict a sibling turn sharing a child or close a whole profile.
+        with self._lock:
+            matches = [(key, client) for key, client in self._clients.items()
+                       if key[:2] == (principal, profile) and native_id in client.loaded_threads]
+            if any(self._leases.get(client) or client.has_active_contexts for _, client in matches):
+                return False
+            for key, _ in matches:
+                self._clients.pop(key)
+        for _, client in matches:
+            client.close()
+        return True
 
     def close_auth_principal(self, auth_principal_hash: str) -> None:
         self.close_profile(auth_principal_hash, None)

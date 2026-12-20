@@ -5,6 +5,7 @@ import os
 import sys
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -482,7 +483,10 @@ def handle_app_server() -> int:
             if mismatch:
                 send({"id": request_id, "error": {"code": -32602, "message": mismatch}})
                 continue
-            thread_id = f"thr_fake_{next_thread}"
+            thread_id = f"thr_fake_{uuid.uuid4().hex}"
+            session = auth_home() / "synthetic-sessions" / thread_id
+            session.parent.mkdir(exist_ok=True)
+            session.write_text("synthetic session")
             next_thread += 1
             thread_tools[thread_id] = {str(tool.get("name")) for tool in params.get("dynamicTools") or []}
             thread_raw_events[thread_id] = params.get("experimentalRawEvents") is True
@@ -506,6 +510,19 @@ def handle_app_server() -> int:
                 }
             )
             send({"method": "thread/started", "params": {"thread": {"id": thread_id}}})
+        elif method in ("thread/delete", "thread/read"):
+            native = params["threadId"]
+            if not native.startswith("thr_fake_") or not native.removeprefix("thr_fake_").isalnum():
+                send({"id": request_id, "error": {"message": "invalid synthetic session"}})
+                continue
+            session = auth_home() / "synthetic-sessions" / native
+            if not session.is_file():
+                send({"id": request_id, "error": {"message": f"no rollout found for thread id {native}"}})
+            elif method == "thread/delete":
+                session.unlink()
+                send({"id": request_id, "result": {}})
+            else:
+                send({"id": request_id, "result": {"thread": {"id": native}}})
         elif method == "thread/resume":
             mismatch = expected_params_match("FAKE_CODEX_EXPECT_THREAD_RESUME_PARAMS", params)
             if mismatch:

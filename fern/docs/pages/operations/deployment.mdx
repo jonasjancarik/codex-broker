@@ -640,8 +640,7 @@ ordered by increasing event ID. Omit the cursor for the first page.
 
 Drain active work, stop Broker and back up the complete data directory,
 including SQLite sidecars and the owner hash key. Start one instance against
-a copy first. Startup migrates schema 3 and both intermediate schema 4
-variants to schema 5. Rollback requires the matching pre-upgrade backup.
+a copy first. Startup migrates schema 3, both schema 4 variants and schema 5 to schema 6. Rollback requires the matching pre-upgrade backup.
 Do not start an older image on migrated state or discard the data directory.
 
 Hosts should handle changed-key conflicts, send steering commands separately
@@ -649,5 +648,24 @@ from keyed submissions, and re-pin bundles containing mounted prompts or
 skills. Verify readiness, replay, stop races and recovery with synthetic
 accounts. Monitor aggregate `codex_broker_cancellations_pending`, `codex_broker_cancellations_unconfirmed`
 and `codex_broker_recovery_failures` counts under /metrics. Counts describe retained turns.
-Expired and preemptively cancelled key hashes currently persist indefinitely.
-Budget storage accordingly. Archiving remains separate from deletion.
+Expired and preemptively cancelled key hashes persist until thread deletion
+or configured expiry. Archiving remains separate from deletion.
+
+## Enabling deletion and retention
+
+Use one Broker process per state directory. Keep the owner hash key stable.
+Drain before replacing accounts or changing mappings. Back up the stopped
+directory, restrict the backup and schedule its expiry. Restoring an older
+backup can restore deleted content and void deletion receipts. Reapply the
+host's deletion ledger before serving restored state.
+
+On a disposable copy with synthetic owners, verify shared-principal isolation,
+restart recovery and per-thread deletion with the pinned CLI. Set
+`CODEX_BROKER_REQUIRE_OWNER_MAPPING=true` after mapping every permitted
+identity. Apply retention windows only after checking how long the host may
+replay work. Shortening a window can purge existing data on the next startup.
+Monitor `codex_broker_deletions_pending`, `codex_broker_deletions_incomplete`
+and `codex_broker_turn_tombstones`. Investigate repeated failures against the
+original profile and storage. Never delete or replace a shared profile to
+repair one thread. Review [the cleanup scope](../integrations/host-integration.mdx#delete-a-thread)
+before promising deletion to users.

@@ -172,6 +172,8 @@ The complete manifest, overlay, MCP, and hosted-tool contract lives in
 | `CODEX_BROKER_EVENT_SANITIZATION_MODE` | `safe` | `safe` replaces registered and sensitive-looking values in normalized persistence and all native/OpenAI egress. `raw` is trusted-debugging mode: normalized output is not transformed, but logs and raw debug fields remain redacted. |
 | `CODEX_BROKER_RAW_EVENT_RETENTION_SECONDS` | `604800` | Startup pruning window for raw app-server method/params fields. Normalized events are preserved. |
 | `CODEX_BROKER_HISTORY_RETENTION_SECONDS` | `7776000` | Retention for completed turns, normalized events, resolved interactions, audit logs, and closed-child records. `0` disables age pruning. |
+| `CODEX_BROKER_THREAD_RETENTION_SECONDS` | `0` | Opt into deletion of idle threads, including native sessions. Zero disables automatic deletion. Requires an internal key. |
+| `CODEX_BROKER_TOMBSTONE_RETENTION_SECONDS` | `0` | Lifetime of cancelled-before-create and expired-key hashes from insertion. Zero retains them until thread deletion. |
 | `CODEX_BROKER_MAX_EVENTS_PER_TURN` | `10000` | Maximum normalized events retained per turn. |
 | `CODEX_BROKER_JSON_LOGS` | `true` | Emits structured JSON logs to stderr. Set false to suppress broker JSON logs. |
 | `CODEX_BROKER_SHUTDOWN_MODE` | `interrupt` | `interrupt` or `drain`. Invalid values behave as `interrupt`. |
@@ -373,3 +375,19 @@ cancellation and deletion. The default is false for compatibility.
 Restart to apply map changes. Drain work and reconcile reservations before
 removing a mapping. The trusted backend must still authenticate the user and
 select the correct owner. The internal key can act for all mapped owners.
+
+## Retention windows
+
+Thread and tombstone expiry are opt-in. The service checks at startup and
+every minute. Idle time covers thread creation, archive, turn admission and
+completion. The sweep skips active workers and retained tool continuations.
+A positive thread window includes unarchived threads. History pruning alone
+does not remove native sessions. Archived threads with native state keep
+their routing record for explicit or scheduled deletion.
+
+A positive tombstone window starts when a preemptive cancellation is stored
+or when history pruning replaces an accepted key with a hash. Existing hashes
+start their clock at schema 6 migration. Once the hash expires, a sufficiently
+late create on a surviving thread can execute again. Set the window longer
+than every retry, delayed delivery and recovery horizon. Permanent thread
+deletion receipts never expire under this setting.

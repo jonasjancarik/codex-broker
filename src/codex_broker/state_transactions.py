@@ -69,6 +69,9 @@ def finalize_turn(
         if cursor.rowcount <= 0:
             return False
         state._conn.execute(
+            "update threads set updated_at=? where owner_hash=? and thread_id=?", (now, owner_hash, thread_id)
+        )
+        state._conn.execute(
             """
             insert into events(owner_hash, thread_id, turn_id, event_type, payload_json,
               product_correlation_id, codex_thread_id, codex_turn_id,
@@ -113,15 +116,17 @@ def prune_history_before(state: StateConnection, cutoff: str) -> dict[str, int]:
                and idempotency_key is not null""", (cutoff,)
         )
         state._conn.executemany(
-            "insert or ignore into blocked_turn_keys values (?, ?, ?, 'idempotency_expired')",
-            ((owner, thread, key_digest(key)) for owner, thread, key in keys),
+            "insert or ignore into blocked_turn_keys values (?, ?, ?, 'idempotency_expired', ?)",
+            ((owner, thread, key_digest(key), utc_now()) for owner, thread, key in keys),
         )
         for table, timestamp, extra in (
             ("events", "created_at", ""),
             ("audit_logs", "created_at", ""),
             ("pending_interactions", "updated_at", "and status != 'pending'"),
             ("app_server_processes", "closed_at", "and status != 'running'"),
-            ("turns", "completed_at", "and status not in ('starting', 'queued', 'running')"),
+            ("turns", "completed_at", """and status not in ('starting', 'queued', 'running')
+              and not exists (select 1 from threads where threads.owner_hash=turns.owner_hash
+                and threads.thread_id=turns.thread_id and threads.status='deleting')"""),
         ):
             cursor = state._conn.execute(
                 f"delete from {table} where {timestamp} is not null and {timestamp} < ? {extra}",
@@ -131,7 +136,7 @@ def prune_history_before(state: StateConnection, cutoff: str) -> dict[str, int]:
         cursor = state._conn.execute(
             """
             delete from threads
-            where status = 'archived' and updated_at < ?
+            where status = 'archived' and updated_at < ? and codex_thread_id is null and native_start_pending=0
               and not exists (
                 select 1 from turns
                 where turns.owner_hash = threads.owner_hash and turns.thread_id = threads.thread_id

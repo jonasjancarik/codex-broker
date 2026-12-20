@@ -5,12 +5,12 @@ import sqlite3
 from .util import utc_now
 
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 
 def initialize_schema(connection: sqlite3.Connection) -> None:
     version = int(connection.execute("pragma user_version").fetchone()[0])
-    if version not in {0, 3, 4, SCHEMA_VERSION}:
+    if version not in {0, 3, 4, 5, SCHEMA_VERSION}:
         raise RuntimeError(
             f"State database schema version {version} is incompatible with this broker "
             f"(expected {SCHEMA_VERSION}); start with an empty data directory."
@@ -38,6 +38,18 @@ def initialize_schema(connection: sqlite3.Connection) -> None:
           created_at text not null,
           updated_at text not null,
           primary key (auth_principal_hash, profile)
+        );
+        create table if not exists deletions (
+          deletion_id text primary key,
+          owner_hash text not null,
+          thread_hash text not null,
+          thread_id text,
+          status text not null,
+          created_at text not null,
+          completed_at text,
+          remaining_json text not null,
+          overlays_json text not null default '[]',
+          unique(owner_hash, thread_hash)
         );
         create table if not exists threads (
           owner_hash text not null,
@@ -203,6 +215,21 @@ def initialize_schema(connection: sqlite3.Connection) -> None:
         columns = {row[1] for row in connection.execute("pragma table_info(turns)")}
         if "interrupt_confirmed" not in columns:
             connection.execute("alter table turns add column interrupt_confirmed integer not null default 0")
+    if version != SCHEMA_VERSION:
+        for table, field, definition in (
+            ("threads", "native_start_pending", "integer not null default 0"),
+            ("threads", "external_write", "integer not null default 0"),
+            ("blocked_turn_keys", "created_at", "text"),
+        ):
+            if field not in {row[1] for row in connection.execute(f"pragma table_info({table})")}:
+                connection.execute(f"alter table {table} add column {field} {definition}")
+        connection.execute("update blocked_turn_keys set created_at=? where created_at is null", (utc_now(),))
+        connection.execute("""update threads set external_write=1 where exists (
+            select 1 from turns t where t.owner_hash=threads.owner_hash and t.thread_id=threads.thread_id
+            and (json_extract(t.resolved_options_json,'$.sandbox')='danger-full-access'
+              or ((t.cwd is not null or t.bundle_id is null)
+                  and json_extract(t.resolved_options_json,'$.sandbox')='workspace-write')))""")
+    connection.execute("create index if not exists blocked_key_age on blocked_turn_keys(created_at)")
     connection.execute("delete from audit_action_counts")
     connection.execute(
         "insert into audit_action_counts(action, count) select action, count(*) from audit_logs group by action"

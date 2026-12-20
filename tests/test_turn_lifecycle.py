@@ -16,7 +16,7 @@ from codex_broker.services import BrokerHTTPServer
 from test_broker import config_for, wait_turn
 
 
-class LifecycleTests(unittest.TestCase):
+class LifecycleFixture:
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -69,6 +69,8 @@ class LifecycleTests(unittest.TestCase):
 
         return request
 
+
+class LifecycleTests(LifecycleFixture, unittest.TestCase):
     def test_lost_response_and_conflicts(self):
         request = self.http()
         path = "threads/one/turns"

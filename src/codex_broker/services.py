@@ -82,7 +82,12 @@ class BrokerServices:
         state = StateStore(config.state_db_path, sanitizer=sanitizer)
         recovered_turns = state.recover_incomplete_turns("Broker restarted before the turn completed.")
         state.recover_pending_interactions()
+        # A failed owned artifact must remain observable and retryable through
+        # its receipt, even when the filesystem error survives a restart.
+        deleting = state.deletion_overlays()
         for child in config.overlay_root.iterdir():
+            if child.name in deleting:
+                continue
             if child.is_dir() and not child.is_symlink():
                 shutil.rmtree(child)
             else:
@@ -107,6 +112,7 @@ class BrokerServices:
             sanitizer=sanitizer,
             sandbox_probe=sandbox_probe,
         )
+        scheduler.deletions.maintain()
         openai_auth = OpenAICompatAuth(config.openai_compat_bindings)
         scheduler.note_recovered_turns(recovered_turns)
         scheduler.note_pruned_raw_events(pruned_raw_events)
@@ -149,9 +155,20 @@ def serve(config: BrokerConfig) -> None:
         for signum in (signal.SIGTERM, signal.SIGINT):
             previous_handlers[signum] = signal.getsignal(signum)
             signal.signal(signum, request_shutdown)
+    def maintenance() -> None:
+        while not shutdown_started.wait(60):
+            try:
+                services.scheduler.deletions.maintain()
+            except Exception:
+                json_log(True, "broker.retention.failed", message="Retention sweep failed. Retrying in one minute.")
+
+    worker = threading.Thread(target=maintenance, name="broker-retention", daemon=True)
+    worker.start()
     try:
         server.serve_forever()
     finally:
+        shutdown_started.set()
+        worker.join()
         for signum, previous in previous_handlers.items():
             signal.signal(signum, previous)
         server.server_close()
