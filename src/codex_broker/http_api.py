@@ -595,10 +595,41 @@ def openapi_document() -> dict[str, Any]:
                     ],
                     "requestBody": request_body(ref("TurnStartRequest")),
                     "responses": {
-                        "202": json_response(ref("Turn"), "Turn accepted"),
+                        "202": json_response(ref("Turn"), "Turn accepted or recovered"),
+                        "400": json_response(ref("Error"), "Invalid request"),
                         "403": json_response(ref("Error"), "Auth principal not permitted"),
-                        "409": json_response(ref("Error"), "Thread auth binding conflict"),
+                        "409": json_response(ref("Error"), "Admission, binding, idempotency or bundle conflict"),
                     },
+                }
+            },
+            "/v1/owners/{ownerId}/bundles/{bundleId}/readiness": {
+                "get": {
+                    "summary": "Check the mounted bundle without contacting tools or starting Codex",
+                    "parameters": [owner_param,
+                        {"in": "path", "name": "bundleId", "required": True, "schema": {"type": "string"}},
+                        {"in": "query", "name": "configProfile", "schema": {"type": "string", "default": "default"}}],
+                    "responses": {"200": json_response(ref("BundleReadiness"), "Inspect ready before use"),
+                                  "400": json_response(ref("Error"), "Invalid bundle ID")},
+                }
+            },
+            "/v1/owners/{ownerId}/threads/{threadId}/turns/lookup": {
+                "post": {
+                    "summary": "Read a previously accepted turn by key without submitting work",
+                    "parameters": [owner_param, thread_param],
+                    "requestBody": request_body(ref("TurnKey")),
+                    "responses": {"200": json_response(ref("Turn")),
+                                  "404": json_response(ref("Error"), "No committed turn visible"),
+                                  "409": json_response(ref("Error"), "Expired or cancelled before submission")},
+                }
+            },
+            "/v1/owners/{ownerId}/threads/{threadId}/turns/cancel-by-key": {
+                "post": {
+                    "summary": "Cancel an accepted or delayed submission",
+                    "parameters": [owner_param, thread_param],
+                    "requestBody": request_body(ref("CancelByKey")),
+                    "responses": {"200": json_response({"oneOf": [ref("Turn"), ref("PreventedSubmission")]}),
+                                  "404": json_response(ref("Error"), "Thread not found"),
+                                  "409": json_response(ref("Error"), "Expired key or correlation mismatch")},
                 }
             },
             "/v1/owners/{ownerId}/threads/{threadId}/turns/{turnId}": {
@@ -617,7 +648,7 @@ def openapi_document() -> dict[str, Any]:
             "/v1/owners/{ownerId}/threads/{threadId}/turns/{turnId}/interrupt": {
                 "post": {
                     "parameters": [owner_param, thread_param, turn_param],
-                    "responses": {"200": json_response(ref("Turn"), "Turn interrupted")},
+                    "responses": {"200": json_response(ref("Turn"), "Current turn after cancellation request")},
                 }
             },
             "/v1/owners/{ownerId}/threads/{threadId}/events": {
@@ -719,7 +750,15 @@ def openapi_document() -> dict[str, Any]:
                 **account_api.openapi_schemas(),
                 **auth_api.openapi_schemas(ref),
                 **openai_api.openapi_schemas(),
-                "Error": {"type": "object", "required": ["error"], "properties": {"error": {"type": "string"}}},
+                "Error": {
+                    "type": "object", "required": ["error"],
+                    "properties": {
+                        "error": {"type": "string"},
+                        "bundleId": {"type": ["string", "null"]},
+                        "expectedDigest": {"type": "string"},
+                        "actualDigest": {"type": ["string", "null"]},
+                    },
+                },
                 "Health": {"type": "object", "required": ["status"], "properties": {"status": {"const": "ok"}}},
                 "Readiness": {
                     "type": "object",
@@ -868,6 +907,31 @@ def openapi_document() -> dict[str, Any]:
                         "imageGeneration": {"type": "boolean"},
                     },
                 },
+                "BundleReadiness": {
+                    "type": "object", "required": ["bundleId", "ready", "connectivity", "checks"],
+                    "properties": {
+                        "bundleId": {"type": "string"}, "ready": {"type": "boolean"},
+                        "digest": {"type": "string"}, "version": {"type": ["string", "null"]},
+                        "connectivity": {"type": "string", "enum": ["untested"]},
+                        "checks": {"type": "object", "additionalProperties": {"type": "string",
+                                   "enum": ["ok", "failed", "unchecked"]}},
+                    },
+                },
+                "TurnKey": {"type": "object", "required": ["idempotencyKey"],
+                            "properties": {"idempotencyKey": {"type": "string", "minLength": 1}}},
+                "CancelByKey": {"allOf": [ref("TurnKey"), {"type": "object",
+                                "properties": {"productCorrelationId": {"type": "string"}}}]},
+                "PreventedSubmission": {
+                    "type": "object",
+                    "required": ["threadId", "turnId", "status", "terminal", "cancellationRequested", "cancellationOutcome"],
+                    "properties": {
+                        "threadId": {"type": "string"}, "turnId": {"type": "null"},
+                        "status": {"type": "string", "enum": ["cancelled_before_create"]},
+                        "terminal": {"type": "boolean", "const": True},
+                        "cancellationRequested": {"type": "boolean", "const": True},
+                        "cancellationOutcome": {"type": "string", "enum": ["prevented"]},
+                    },
+                },
                 "TurnStartRequest": {
                     "type": "object",
                     "required": ["input"],
@@ -892,6 +956,7 @@ def openapi_document() -> dict[str, Any]:
                             "description": "Per-turn Codex options. Values override the selected configuration profile without modifying it.",
                         },
                         "runtime": ref("CodexOptions"),
+                        "expectedBundleDigest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
                         "stream": {"type": "boolean", "default": True},
                         "idempotencyKey": {"type": "string"},
                         "productCorrelationId": {"type": "string"},
@@ -947,6 +1012,11 @@ def openapi_document() -> dict[str, Any]:
                     "properties": {
                         "threadId": {"type": "string"},
                         "turnId": {"type": "string"},
+                        "finalReply": {"type": ["string", "null"], "description": "Last verified completed assistant answer, if available"},
+                        "terminal": {"type": "boolean"},
+                        "cancellationRequested": {"type": "boolean"},
+                        "cancellationOutcome": {"type": ["string", "null"],
+                            "enum": [None, "prevented", "pending", "completed", "interrupted", "unknown"]},
                         "codexTurnId": {"type": ["string", "null"]},
                         "authPrincipalHash": {"type": "string"},
                         "profile": {"type": "string"},

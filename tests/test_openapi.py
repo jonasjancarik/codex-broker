@@ -23,6 +23,9 @@ class OpenApiTests(unittest.TestCase):
             "/v1/owners/{ownerId}/auth/runtime/invalidate",
             "/v1/owners/{ownerId}/auth/logout",
             "/v1/owners/{ownerId}/audit-logs",
+            "/v1/owners/{ownerId}/bundles/{bundleId}/readiness",
+            "/v1/owners/{ownerId}/threads/{threadId}/turns/lookup",
+            "/v1/owners/{ownerId}/threads/{threadId}/turns/cancel-by-key",
             "/v1/owners/{ownerId}/threads",
             "/v1/owners/{ownerId}/threads/{threadId}",
             "/v1/owners/{ownerId}/threads/{threadId}/archive",
@@ -79,6 +82,9 @@ class OpenApiTests(unittest.TestCase):
             "Error",
         ]:
             self.assertIn(schema, components["schemas"])
+        self.assertIn("expectedBundleDigest", components["schemas"]["TurnStartRequest"]["properties"])
+        for field in ("finalReply", "terminal", "cancellationRequested", "cancellationOutcome"):
+            self.assertIn(field, components["schemas"]["Turn"]["properties"])
         turn_start = paths["/v1/owners/{ownerId}/threads/{threadId}/turns"]["post"]
         self.assertEqual(
             turn_start["requestBody"]["content"]["application/json"]["schema"]["$ref"],

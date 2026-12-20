@@ -258,3 +258,36 @@ for await (const event of streamBrokerEvents(
 ```
 
 Browser clients should not call the broker stream directly because browser `EventSource` cannot send the required auth header. Proxy or translate the stream through the host backend.
+
+## Recovery examples
+
+Use a reviewed digest from deployment configuration. Check readiness before
+new work. Recovery of an existing turn must still work during a mount outage.
+
+```python
+ready = client.bundle_readiness(owner_id, bundle_id)
+if not ready["ready"] or ready["digest"] != pinned_digest:
+    raise RuntimeError("The reviewed bundle is unavailable.")
+turn = client.start_turn(owner_id, thread_id, {
+    "input": [{"type": "text", "text": question}],
+    "bundleId": bundle_id, "expectedBundleDigest": pinned_digest,
+    "idempotencyKey": reservation, "productCorrelationId": reservation,
+})
+```
+
+After a lost response call `client.lookup_turn(owner_id, thread_id, reservation)`.
+For a stop request use `client.cancel_by_key(owner_id, thread_id, reservation)`.
+
+```typescript
+const result = cancelled
+  ? await client.cancelByKey(ownerId, threadId, reservation)
+  : await client.lookupTurn(ownerId, threadId, reservation);
+if (result.status === "completed" && result.finalReply != null) {
+  await saveAnswerOnce(reservation, result.finalReply);
+}
+```
+
+TypeScript also exposes `bundleReadiness(ownerId, bundleId, configProfile)`.
+Handle HTTP errors and pending outcomes according to the
+[host recovery contract](../integrations/host-integration.mdx#recover-a-submission).
+A missing lookup alone cannot prevent a delayed submission.

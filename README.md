@@ -212,7 +212,9 @@ Example turn create:
 }
 ```
 
-Use `idempotencyKey` when a host may retry the same request. A repeated turn create with the same user or service account, broker thread, and idempotency key returns the original broker turn instead of starting duplicate Codex work.
+Use `idempotencyKey` with reject or queue mode. Replaying the same request under the same owner and thread returns the original turn. Changed requests conflict. A read-only lookup recovers a lost response. Cancel by key to prevent delayed submissions. Check `terminal`, `cancellationOutcome` and `finalReply` before settling a reservation. See [recovery semantics](fern/docs/pages/integrations/host-integration.mdx#recover-a-submission).
+
+For reviewed mounted bundles, check readiness and send the independently pinned `expectedBundleDigest`. See [digest coverage](fern/docs/pages/bundles/bundles-and-hosted-tools.mdx#check-and-pin-a-mounted-bundle). Before upgrading from 0.13.21, back up the stopped data directory. Startup migrates schema 3 to 5 and older images cannot read the upgraded database.
 
 Native turns forward ordered text and image input items to Codex. Inline images
 use a base64 data URL; a native `localImage` item may instead name a path that
@@ -323,6 +325,9 @@ Core endpoints:
 - `POST /v1/owners/{ownerId}/threads/{threadId}/turns`
 - `GET /v1/owners/{ownerId}/threads/{threadId}/turns/{turnId}`
 - `POST /v1/owners/{ownerId}/threads/{threadId}/turns/{turnId}/steer`
+- `GET /v1/owners/{ownerId}/bundles/{bundleId}/readiness`
+- `POST /v1/owners/{ownerId}/threads/{threadId}/turns/lookup`
+- `POST /v1/owners/{ownerId}/threads/{threadId}/turns/cancel-by-key`
 - `POST /v1/owners/{ownerId}/threads/{threadId}/turns/{turnId}/interrupt`
 - `GET /v1/owners/{ownerId}/threads/{threadId}/events?after=0`
 - `GET /v1/owners/{ownerId}/threads/{threadId}/interactions`

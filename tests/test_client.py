@@ -28,6 +28,19 @@ class FakeResponse:
 
 
 class CodexBrokerClientTests(unittest.TestCase):
+    def test_recovery_requests_keep_keys_out_of_urls(self):
+        client = CodexBrokerClient("http://broker", "internal")
+        with patch("urllib.request.urlopen", return_value=FakeResponse(b"{}")) as send:
+            client.bundle_readiness("a/b", "research", "locked")
+            client.lookup_turn("a/b", "t/1", "key/1")
+            client.cancel_by_key("a/b", "t/1", "key/1", "r")
+        ready, lookup, cancel = [call.args[0] for call in send.call_args_list]
+        self.assertTrue(ready.full_url.endswith("/owners/a%2Fb/bundles/research/readiness?configProfile=locked"))
+        for request, action in ((lookup, "lookup"), (cancel, "cancel-by-key")):
+            self.assertTrue(request.full_url.endswith("/owners/a%2Fb/threads/t%2F1/turns/" + action))
+            self.assertEqual(json.loads(request.data)["idempotencyKey"], "key/1")
+        self.assertEqual(json.loads(cancel.data)["productCorrelationId"], "r")
+
     def test_account_methods_scope_requests_to_owner_and_profile(self) -> None:
         seen: list[dict[str, Any]] = []
 

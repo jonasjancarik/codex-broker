@@ -80,6 +80,11 @@ export interface TurnStartRequest extends Record<string, unknown> {
   input: Array<Record<string, unknown>>;
   authPrincipalId?: string;
   profile?: string;
+  bundleId?: string;
+  expectedBundleDigest?: string;
+  mode?: "reject" | "queue" | "steer";
+  idempotencyKey?: string;
+  productCorrelationId?: string;
   codexOptions?: CodexOptions;
 }
 
@@ -125,7 +130,29 @@ export interface TurnUsage {
   modelContextWindow: number;
 }
 
+export interface BundleReadiness {
+  bundleId: string;
+  version?: string | null;
+  digest?: string;
+  ready: boolean;
+  checks: Record<string, "ok" | "failed" | "unchecked">;
+  connectivity: "untested";
+}
+
+export interface PreventedSubmission {
+  threadId: string;
+  turnId: null;
+  status: "cancelled_before_create";
+  cancellationRequested: true;
+  terminal: true;
+  cancellationOutcome: "prevented";
+}
+
 export interface BrokerTurn {
+  finalReply?: string | null;
+  terminal?: boolean;
+  cancellationRequested?: boolean;
+  cancellationOutcome?: "pending" | "prevented" | "interrupted" | "completed" | "unknown" | null;
   threadId: string;
   turnId: string;
   codexTurnId: string | null;
@@ -304,6 +331,20 @@ export class CodexBrokerClient {
 
   startTurn(ownerId: string, threadId: string, body: TurnStartRequest): Promise<BrokerTurn> {
     return this.request("POST", `/v1/owners/${enc(ownerId)}/threads/${enc(threadId)}/turns`, body);
+  }
+
+  bundleReadiness(ownerId: string, bundleId: string, configProfile = "default"): Promise<BundleReadiness> {
+    return this.request("GET", `/v1/owners/${enc(ownerId)}/bundles/${enc(bundleId)}/readiness${queryString({ configProfile })}`);
+  }
+
+  lookupTurn(ownerId: string, threadId: string, idempotencyKey: string): Promise<BrokerTurn> {
+    return this.request("POST", `/v1/owners/${enc(ownerId)}/threads/${enc(threadId)}/turns/lookup`, { idempotencyKey });
+  }
+
+  cancelByKey(ownerId: string, threadId: string, idempotencyKey: string,
+              productCorrelationId?: string): Promise<BrokerTurn | PreventedSubmission> {
+    return this.request("POST", `/v1/owners/${enc(ownerId)}/threads/${enc(threadId)}/turns/cancel-by-key`,
+      { idempotencyKey, productCorrelationId });
   }
 
   getTurn(ownerId: string, threadId: string, turnId: string): Promise<BrokerTurn> {

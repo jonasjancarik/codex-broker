@@ -328,7 +328,8 @@ Turn start accepts:
 | `cwd` | Overrides or inherits the thread cwd. |
 | `codexOptions` | Canonical Codex option object. |
 | `runtime` | Deprecated alias merged before `codexOptions`; `codexOptions` wins on conflicts. |
-| `idempotencyKey` | Prevents duplicate work for retries on the same user/thread. |
+| `idempotencyKey` | Exact nonblank retry key scoped to owner and thread for reject and queue. A changed retry conflicts. |
+| `expectedBundleDigest` | Optional lowercase SHA-256 pin for reject and queue. A mismatch prevents dispatch. |
 | `productCorrelationId` | Host trace id persisted on events and logs. |
 | `correlationId` | Alias for `productCorrelationId`. |
 | `stream` | Present in OpenAPI for compatibility; current broker always persists events and returns `streamUrl`. |

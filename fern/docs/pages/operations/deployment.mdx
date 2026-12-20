@@ -635,3 +635,19 @@ ordered by increasing event ID. Omit the cursor for the first page.
 - Runtime Codex auth refresh failures are classified as `codex_auth_requires_admin`.
 - Missing Codex rollout/session failures are classified as `session_not_resumable`.
 - Structured JSON logs are enabled by default with `CODEX_BROKER_JSON_LOGS=true`.
+
+## Upgrading from 0.13.21
+
+Drain active work, stop Broker and back up the complete data directory,
+including SQLite sidecars and the owner hash key. Start one instance against
+a copy first. Startup migrates schema 3 and both intermediate schema 4
+variants to schema 5. Rollback requires the matching pre-upgrade backup.
+Do not start an older image on migrated state or discard the data directory.
+
+Hosts should handle changed-key conflicts, send steering commands separately
+from keyed submissions, and re-pin bundles containing mounted prompts or
+skills. Verify readiness, replay, stop races and recovery with synthetic
+accounts. Monitor aggregate `codex_broker_cancellations_pending`, `codex_broker_cancellations_unconfirmed`
+and `codex_broker_recovery_failures` counts under /metrics. Counts describe retained turns.
+Expired and preemptively cancelled key hashes currently persist indefinitely.
+Budget storage accordingly. Archiving remains separate from deletion.

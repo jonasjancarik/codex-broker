@@ -258,6 +258,21 @@ class CodexBrokerClient:
         )
         return self._request("POST", f"/v1/owners/{quote(owner_id)}/threads/{quote(thread_id)}/turns", payload)
 
+    def bundle_readiness(self, owner_id: str, bundle_id: str, config_profile: str = "default") -> dict[str, Any]:
+        return self._request("GET", f"/v1/owners/{quote(owner_id)}/bundles/{quote(bundle_id)}/readiness",
+                             query={"configProfile": config_profile})
+
+    def lookup_turn(self, owner_id: str, thread_id: str, idempotency_key: str) -> dict[str, Any]:
+        return self._request("POST", f"/v1/owners/{quote(owner_id)}/threads/{quote(thread_id)}/turns/lookup",
+                             {"idempotencyKey": idempotency_key})
+
+    def cancel_by_key(self, owner_id: str, thread_id: str, idempotency_key: str,
+                      product_correlation_id: str | None = None) -> dict[str, Any]:
+        body = {"idempotencyKey": idempotency_key}
+        if product_correlation_id is not None:
+            body["productCorrelationId"] = product_correlation_id
+        return self._request("POST", f"/v1/owners/{quote(owner_id)}/threads/{quote(thread_id)}/turns/cancel-by-key", body)
+
     def get_turn(self, owner_id: str, thread_id: str, turn_id: str) -> dict[str, Any]:
         return self._request("GET", f"/v1/owners/{quote(owner_id)}/threads/{quote(thread_id)}/turns/{quote(turn_id)}")
 

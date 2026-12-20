@@ -625,6 +625,64 @@
         ],
         "type": "object"
       },
+      "BundleReadiness": {
+        "properties": {
+          "bundleId": {
+            "type": "string"
+          },
+          "checks": {
+            "additionalProperties": {
+              "enum": [
+                "ok",
+                "failed",
+                "unchecked"
+              ],
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "connectivity": {
+            "enum": [
+              "untested"
+            ],
+            "type": "string"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "bundleId",
+          "ready",
+          "connectivity",
+          "checks"
+        ],
+        "type": "object"
+      },
+      "CancelByKey": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/TurnKey"
+          },
+          {
+            "properties": {
+              "productCorrelationId": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        ]
+      },
       "CodexModel": {
         "additionalProperties": true,
         "properties": {
@@ -909,7 +967,22 @@
       },
       "Error": {
         "properties": {
+          "actualDigest": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bundleId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "error": {
+            "type": "string"
+          },
+          "expectedDigest": {
             "type": "string"
           }
         },
@@ -1716,6 +1789,45 @@
         ],
         "type": "object"
       },
+      "PreventedSubmission": {
+        "properties": {
+          "cancellationOutcome": {
+            "enum": [
+              "prevented"
+            ],
+            "type": "string"
+          },
+          "cancellationRequested": {
+            "const": true,
+            "type": "boolean"
+          },
+          "status": {
+            "enum": [
+              "cancelled_before_create"
+            ],
+            "type": "string"
+          },
+          "terminal": {
+            "const": true,
+            "type": "boolean"
+          },
+          "threadId": {
+            "type": "string"
+          },
+          "turnId": {
+            "type": "null"
+          }
+        },
+        "required": [
+          "threadId",
+          "turnId",
+          "status",
+          "terminal",
+          "cancellationRequested",
+          "cancellationOutcome"
+        ],
+        "type": "object"
+      },
       "RateLimitResetCreditConsumeRequest": {
         "properties": {
           "authPrincipalId": {
@@ -2080,6 +2192,23 @@
               "null"
             ]
           },
+          "cancellationOutcome": {
+            "enum": [
+              null,
+              "prevented",
+              "pending",
+              "completed",
+              "interrupted",
+              "unknown"
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cancellationRequested": {
+            "type": "boolean"
+          },
           "codexTurnId": {
             "type": [
               "string",
@@ -2152,6 +2281,13 @@
             ],
             "type": "object"
           },
+          "finalReply": {
+            "description": "Last verified completed assistant answer, if available",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "hostApp": {
             "type": [
               "string",
@@ -2187,6 +2323,9 @@
           },
           "streamUrl": {
             "type": "string"
+          },
+          "terminal": {
+            "type": "boolean"
           },
           "threadId": {
             "type": "string"
@@ -2224,6 +2363,18 @@
         ],
         "type": "object"
       },
+      "TurnKey": {
+        "properties": {
+          "idempotencyKey": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "idempotencyKey"
+        ],
+        "type": "object"
+      },
       "TurnStartRequest": {
         "properties": {
           "authPrincipalId": {
@@ -2244,6 +2395,10 @@
             "type": "string"
           },
           "cwd": {
+            "type": "string"
+          },
+          "expectedBundleDigest": {
+            "pattern": "^[0-9a-f]{64}$",
             "type": "string"
           },
           "hostApp": {
@@ -3190,6 +3345,54 @@
         }
       }
     },
+    "/v1/owners/{ownerId}/bundles/{bundleId}/readiness": {
+      "get": {
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ownerId"
+          },
+          {
+            "in": "path",
+            "name": "bundleId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "configProfile",
+            "schema": {
+              "default": "default",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BundleReadiness"
+                }
+              }
+            },
+            "description": "Inspect ready before use"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid bundle ID"
+          }
+        },
+        "summary": "Check the mounted bundle without contacting tools or starting Codex"
+      }
+    },
     "/v1/owners/{ownerId}/threads": {
       "post": {
         "parameters": [
@@ -3391,7 +3594,17 @@
                 }
               }
             },
-            "description": "Turn accepted"
+            "description": "Turn accepted or recovered"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid request"
           },
           "403": {
             "content": {
@@ -3411,9 +3624,126 @@
                 }
               }
             },
-            "description": "Thread auth binding conflict"
+            "description": "Admission, binding, idempotency or bundle conflict"
           }
         }
+      }
+    },
+    "/v1/owners/{ownerId}/threads/{threadId}/turns/cancel-by-key": {
+      "post": {
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ownerId"
+          },
+          {
+            "$ref": "#/components/parameters/threadId"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CancelByKey"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/Turn"
+                    },
+                    {
+                      "$ref": "#/components/schemas/PreventedSubmission"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Thread not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Expired key or correlation mismatch"
+          }
+        },
+        "summary": "Cancel an accepted or delayed submission"
+      }
+    },
+    "/v1/owners/{ownerId}/threads/{threadId}/turns/lookup": {
+      "post": {
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ownerId"
+          },
+          {
+            "$ref": "#/components/parameters/threadId"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TurnKey"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Turn"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "No committed turn visible"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Expired or cancelled before submission"
+          }
+        },
+        "summary": "Read a previously accepted turn by key without submitting work"
       }
     },
     "/v1/owners/{ownerId}/threads/{threadId}/turns/{turnId}": {
@@ -3568,7 +3898,7 @@
                 }
               }
             },
-            "description": "Turn interrupted"
+            "description": "Current turn after cancellation request"
           }
         }
       }
