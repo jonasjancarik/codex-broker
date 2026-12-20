@@ -226,3 +226,29 @@ a decimal point for integral floats in fixed notation, scientific notation
 for exponents below -4 or at least 16, lowercase e and a signed exponent
 of at least two digits. Schema 3 records only have this original fingerprint,
 so replay their exact payload including member order.
+
+## Stop a submission
+
+Call `POST /v1/owners/{ownerId}/threads/{threadId}/turns/cancel-by-key` with
+`{"idempotencyKey":"reservation/1","productCorrelationId":"r"}`. The optional
+correlation checks an existing turn (409 `correlation_mismatch`). The key
+alone determines which future submit is blocked. A missing thread returns
+404. Within an existing thread, a successful preemptive cancellation returns
+200 with `turnId: null`, `status: "cancelled_before_create"`, `terminal: true`,
+`cancellationRequested: true` and `cancellationOutcome: "prevented"`.
+Subsequent creates and lookups receive 409 `cancelled_before_create`.
+Repeated cancellation returns the same receipt. These hashed keys have no
+timer. They outlive archive and history pruning. Expired accepted keys return
+409 `idempotency_expired`, including on cancellation.
+
+For accepted turns this and `POST .../turns/{turnId}/interrupt` return 200
+with the current Turn. The durable `cancellationRequested` flag records intent.
+Poll until `terminal`. A terminal turn already committed is unchanged, with
+a null outcome if no cancellation was requested. Outcomes are `prevented`
+(no dispatch), `pending`, `interrupted` (native notification), `completed`
+(completion won), or `unknown` (dispatch was possible and interruption was
+never confirmed). A crash after dispatch yields a failed turn with code
+`broker_restarted`. Broker never resubmits those turns. A native interruption
+cannot establish how many tokens the provider charged or revoke a tool's
+already delivered side effects. Keep independent callback authorization and
+reconcile uncertain outcomes before refunding.

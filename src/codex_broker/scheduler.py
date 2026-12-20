@@ -128,6 +128,9 @@ class BrokerTurnContext:
         self.terminal_raw_method: str | None = None
         self.terminal_raw_params: dict[str, Any] | None = None
         self.terminal_ambiguous = False
+        self.internal_stop = False
+        self.interrupt_sent = False
+        self.interrupt_confirmed = False
         self._stream_metadata: dict[
             tuple[str, str], tuple[str, dict[str, Any], str, dict[str, Any], bool]
         ] = {}
@@ -202,7 +205,18 @@ class BrokerTurnContext:
                 self._collect_tool_call(params.get("item"))
         event_type, payload = self._normalize(method, params)
         error_info: RuntimeErrorInfo | None = None
+        if method == "turn/interrupted" or (
+            method == "turn/completed" and isinstance(params.get("turn"), dict)
+            and params["turn"].get("status") == "interrupted"
+        ):
+            with self._lock:
+                if not ambiguous and not self.internal_stop and not self.completed_event.is_set():
+                    self.interrupt_confirmed = True
+                    self.finish("interrupted", "Turn interrupted.", "turn.interrupted")
+            return
         if method == "turn/completed":
+            if self.completed_event.is_set():
+                return
             self._flush_stream_turn()
             turn = params.get("turn") if isinstance(params.get("turn"), dict) else {}
             status = str(turn.get("status") or "completed")
@@ -744,28 +758,68 @@ class TurnScheduler:
         )
         return self.get_turn(owner_id, thread_id, turn_id)
 
+    def cancel_by_key(self, owner_id: str, thread_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        key = self._turn_key(body)
+        owner_hash = self.auth.hash_owner(owner_id)
+        with self._gates_lock:
+            if not self.state.get_thread(owner_hash, thread_id):
+                raise NotFoundError("Thread not found.")
+            turn = self.state.find_turn_by_idempotency(owner_hash, thread_id, key)
+            if turn is None:
+                if self.state.blocked_key(owner_hash, thread_id, key) == "idempotency_expired":
+                    raise ConflictError("idempotency_expired")
+                self.state.cancel_unsubmitted(owner_hash, thread_id, key)
+                return {
+                    "threadId": thread_id, "turnId": None, "status": "cancelled_before_create",
+                    "terminal": True, "cancellationRequested": True, "cancellationOutcome": "prevented",
+                }
+            if "productCorrelationId" in body and turn["product_correlation_id"] != body["productCorrelationId"]:
+                raise ConflictError("correlation_mismatch")
+        return self.interrupt_turn(owner_id, thread_id, turn["turn_id"])
+
     def interrupt_turn(self, owner_id: str, thread_id: str, turn_id: str) -> dict[str, Any]:
         owner_hash = self.auth.hash_owner(owner_id)
-        active = self._active_context(owner_hash, thread_id)
-        if not active or active.turn_id != turn_id:
-            raise ActiveTurnError("active_turn_not_found")
-        if active.client and active.codex_thread_id:
-            params: dict[str, Any] = {"threadId": active.codex_thread_id}
-            if active.codex_turn_id:
-                params["turnId"] = active.codex_turn_id
-            active.client.request("turn/interrupt", params)
-        active.finish("interrupted", "Turn interrupted.", "turn.interrupted")
-        if self._persist_context_terminal(active):
-            self.state.append_audit(
-                owner_hash,
-                "turn.interrupt",
-                {},
-                auth_principal_hash=active.auth_principal_hash,
-                thread_id=thread_id,
-                turn_id=turn_id,
-            )
-            self._metric("turns_interrupted", 1)
+        with self._gates_lock:
+            turn = self.state.request_cancellation(owner_hash, thread_id, turn_id)
+            if not turn:
+                raise ActiveTurnError("active_turn_not_found")
+            if turn["completed_at"]:
+                return self._turn_response(owner_id, turn)
+            gate = self._gate_locked(owner_hash, thread_id)
+            if not turn["dispatch_started"]:
+                for work in list(gate.pending()):
+                    if work.turn_id == turn_id:
+                        gate.pending().remove(work)
+                        self._outstanding_turns -= 1
+                        self._metric("queued_turns", -1)
+                        break
+                self._finalize_interrupted(owner_hash, thread_id, turn_id, "Cancelled before dispatch.",
+                                           reason="cancelled_before_dispatch")
+                return self.get_turn(owner_id, thread_id, turn_id)
+            active = gate.active_context
+        if active and active.turn_id == turn_id:
+            self._send_cancellation(active)
         return self.get_turn(owner_id, thread_id, turn_id)
+
+    def _send_cancellation(self, context: BrokerTurnContext) -> None:
+        # Either the HTTP handler or the worker receiving turn/start may win.
+        # Do not hold the scheduler or context lock across an RPC.
+        with context._lock:
+            client = context.client
+            if (context.interrupt_sent or context.completed_event.is_set() or not client
+                    or not context.codex_thread_id or not context.codex_turn_id):
+                return
+            context.interrupt_sent = True
+            params = {"threadId": context.codex_thread_id, "turnId": context.codex_turn_id}
+        try:
+            client.request("turn/interrupt", params, timeout=5)
+        except AppServerError:
+            with context._lock:
+                context.interrupt_sent = False
+        finally:
+            client.cancel_turn_interactions(context)
+        # A successful RPC acknowledges a request only. Terminal state comes
+        # from the matching notification or ordinary timeout/restart recovery.
 
     def list_interactions(
         self,
@@ -798,6 +852,7 @@ class TurnScheduler:
             metrics["openai_tool_retained_turns"] = len(self.continuations.records)
             metrics["openai_tool_waiting_turns"] = sum(not r.claimed for r in self.continuations.records.values())
         metrics.update(self.pool.metrics())
+        metrics.update(self.state.lifecycle_counts())
         metrics["secret_replacements_total"] = self.sanitizer.replacement_count
         audit_counts = self.state.count_audit_actions()
         metrics["auth_starts"] = (
@@ -898,6 +953,7 @@ class TurnScheduler:
         for context in self._active_contexts():
             if context.completed_event.is_set():
                 continue
+            context.internal_stop = True
             if context.client and context.codex_thread_id:
                 params: dict[str, Any] = {"threadId": context.codex_thread_id}
                 if context.codex_turn_id:
@@ -992,7 +1048,8 @@ class TurnScheduler:
         for work in cancelled:
             self._finalize_interrupted(work.owner_hash, work.thread_id, work.turn_id, message)
 
-    def _finalize_interrupted(self, owner_hash: str, thread_id: str, turn_id: str, message: str) -> None:
+    def _finalize_interrupted(self, owner_hash: str, thread_id: str, turn_id: str, message: str,
+                              *, reason: str = "shutdown") -> None:
         turn = self.state.get_turn(owner_hash, thread_id, turn_id)
         finalized = self.state.finalize_turn(
             owner_hash,
@@ -1004,7 +1061,8 @@ class TurnScheduler:
             event_payload={"message": message},
             auth_principal_hash=turn.get("auth_principal_hash") if turn else owner_hash,
             audit_action="turn.interrupt",
-            audit_payload={"reason": "shutdown"},
+            product_correlation_id=turn.get("product_correlation_id") if turn else None,
+            audit_payload={"reason": reason},
         )
         if finalized:
             self._metric("turns_interrupted", 1)
@@ -1035,6 +1093,7 @@ class TurnScheduler:
             raw_method=context.terminal_raw_method,
             raw_params=context.terminal_raw_params,
             ambiguous=context.terminal_ambiguous,
+            interrupt_confirmed=context.interrupt_confirmed,
             audit_action=audit_action,
             audit_payload=audit_payload,
         )
@@ -1073,6 +1132,8 @@ class TurnScheduler:
             thread = self.state.get_thread(owner_hash, thread_id)
             if not turn or not thread:
                 raise NotFoundError("Turn or thread not found.")
+            if turn["cancel_requested"] or turn["completed_at"]:
+                return
             preflight_error = self._sandbox_preflight_error(turn)
             if preflight_error:
                 finalized = self.state.finalize_turn(
@@ -1098,7 +1159,6 @@ class TurnScheduler:
             turn_started_at = time.monotonic()
             duration_bundle_id = turn.get("bundle_id")
             duration_host_app = turn.get("host_app")
-            self.state.update_turn(owner_hash, thread_id, turn_id, status="running", started=True)
             self.state.append_audit(
                 owner_hash,
                 "turn.start",
@@ -1237,6 +1297,8 @@ class TurnScheduler:
             context.auth_profile_fingerprint = (self.state.get_profile(auth_principal_hash, profile) or {}).get("auth_fingerprint")
             with self._gates_lock:
                 gate.active_context = context
+            if self.state.get_turn(owner_hash, thread_id, turn_id)["cancel_requested"]:
+                return
             client.register_context(context)
             codex_thread_id = self._ensure_codex_thread(
                 client,
@@ -1274,20 +1336,24 @@ class TurnScheduler:
                 # Turn-level workspace roots would otherwise re-create the default
                 # environment and bring shell and file tools back.
                 params["environments"] = []
+            if not self.state.begin_dispatch(owner_hash, thread_id, turn_id):
+                return
             result = client.request("turn/start", params)
             turn_data = result.get("turn") if isinstance(result.get("turn"), dict) else {}
             if turn_data.get("id"):
                 client.register_turn_for_context(context, str(turn_data["id"]))
+            if self.state.get_turn(owner_hash, thread_id, turn_id)["cancel_requested"]:
+                self._send_cancellation(context)
             timeout = self.config.turn_timeout_seconds if self.config.turn_timeout_seconds > 0 else None
             if context.allow_continuation:
                 timeout = min(timeout or self.config.openai_tool_max_age_seconds, self.config.openai_tool_max_age_seconds)
             if not context.completed_event.wait(timeout):
+                context.internal_stop = True
                 try:
-                    client.request("turn/interrupt", {"threadId": codex_thread_id})
+                    client.request("turn/interrupt", {"threadId": codex_thread_id, "turnId": context.codex_turn_id})
                 except AppServerError:
                     pass
-                context.fail("Turn timed out.")
-                context.final_status = "timed_out"
+                context.finish("timed_out", "Turn timed out.")
                 if self._persist_context_terminal(context):
                     self._metric("turns_failed", 1)
                 return
@@ -1296,7 +1362,9 @@ class TurnScheduler:
             elif context.allow_continuation:
                 self._record_segment_usage(context)
             status = context.final_status or "completed"
-            finalized = self._persist_context_terminal(context)
+            finalized = self._persist_context_terminal(
+                context, audit_action="turn.interrupt" if status == "interrupted" else None,
+            )
             if context.error_code == CODEX_AUTH_REQUIRES_ADMIN:
                 self.auth.mark_runtime_auth_failure(
                     owner_hash,
@@ -1309,7 +1377,7 @@ class TurnScheduler:
             if context.error_code == SANDBOX_UNAVAILABLE and self.sandbox_probe:
                 self.sandbox_probe.mark_unhealthy(context.admin_message or context.error_text or "")
             if finalized:
-                self._metric("turns_completed" if status == "completed" else "turns_failed", 1)
+                self._metric({"completed": "turns_completed", "interrupted": "turns_interrupted"}.get(status, "turns_failed"), 1)
         except Exception as exc:  # noqa: BLE001 - background worker must persist failure state.
             if context and context.allow_continuation and context.codex_turn_id:
                 self._dispose_retained_context(context)
@@ -1436,8 +1504,13 @@ class TurnScheduler:
             preflight = self._sandbox_preflight_error(turn)
             if preflight:
                 raise ConflictError(preflight.public_message)
+            if not self.state.begin_dispatch(owner_hash, thread_id, turn_id):
+                self._dispose_retained_context(context)
+                return
             replies = []
             with context._lock:
+                context.interrupt_sent = False
+                context.interrupt_confirmed = False
                 context.retained = False
                 context.turn_id = turn_id
                 context.product_correlation_id = turn.get("product_correlation_id")
@@ -1471,6 +1544,8 @@ class TurnScheduler:
                                         profile=context.auth_profile, thread_id=thread_id, turn_id=turn_id)
                 if context.tool_calls:
                     context._stop_for_tool_calls(response_completed=True)
+            if self.state.get_turn(owner_hash, thread_id, turn_id)["cancel_requested"]:
+                self._send_cancellation(context)
             for request_id, output in replies:
                 client.send({"id": request_id, "result": {"contentItems": [{"type": "inputText", "text": output}], "success": True}})
             remaining = max(0, self.config.openai_tool_max_age_seconds - (time.monotonic() - context.retention_started))

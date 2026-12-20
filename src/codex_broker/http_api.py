@@ -223,6 +223,9 @@ class BrokerHandler(BaseHTTPRequestHandler):
         if len(tail) < 1:
             self._json({"error": "not_found"}, HTTPStatus.NOT_FOUND)
             return
+        if method == "POST" and tail == ["cancel-by-key"]:
+            self._json(self.broker.scheduler.cancel_by_key(owner_id, thread_id, self._read_json()))
+            return
         if method == "POST" and tail == ["lookup"]:
             self._json(self.broker.scheduler.lookup_turn(owner_id, thread_id, self._read_json()))
             return

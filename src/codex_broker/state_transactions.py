@@ -44,6 +44,7 @@ def finalize_turn(
     raw_method: str | None = None,
     raw_params: dict[str, Any] | None = None,
     ambiguous: bool = False,
+    interrupt_confirmed: bool = False,
     audit_action: str | None = None,
     audit_payload: dict[str, Any] | None = None,
 ) -> bool:
@@ -58,11 +59,11 @@ def finalize_turn(
         cursor = state._conn.execute(
             """
             update turns set status = ?, error = ?, error_code = ?, public_message = ?,
-              admin_message = ?, completed_at = ?, updated_at = ?
+              admin_message = ?, interrupt_confirmed = ?, completed_at = ?, updated_at = ?
             where owner_hash = ? and thread_id = ? and turn_id = ?
               and status in ('starting', 'queued', 'running')
             """,
-            (status, error, error_code, public_message, admin_message, now, now, owner_hash, thread_id, turn_id),
+            (status, error, error_code, public_message, admin_message, int(interrupt_confirmed), now, now, owner_hash, thread_id, turn_id),
         )
         if cursor.rowcount <= 0:
             return False

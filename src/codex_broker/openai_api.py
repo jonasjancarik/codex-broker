@@ -190,6 +190,10 @@ def _handle_response_resource(
                     str(turn["thread_id"]),
                     str(turn["turn_id"]),
                 )
+                turn = _find_response(handler.broker, binding, response_id)
+                while not is_terminal(turn) and time.monotonic() < deadline:
+                    handler.broker.state.wait_for_events(0.02)
+                    turn = _find_response(handler.broker, binding, response_id)
                 break
             except ActiveTurnError as exc:
                 turn = _find_response(handler.broker, binding, response_id)

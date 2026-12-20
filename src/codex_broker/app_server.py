@@ -687,11 +687,16 @@ class AppServerClient:
             return row
         return None
 
-    def _cancel_pending_interactions(self, source: str) -> None:
+    def cancel_turn_interactions(self, context: TurnContext) -> None:
+        self._cancel_pending_interactions("turn_cancelled", context)
+
+    def _cancel_pending_interactions(self, source: str, context: TurnContext | None = None) -> None:
         self._ensure_pending_interaction_state()
         with self._pending_interactions_lock:
             pending = list(self._pending_interactions.values())
         for interaction in pending:
+            if context is not None and interaction.context is not context:
+                continue
             with self._pending_interactions_lock:
                 if interaction.event.is_set():
                     continue

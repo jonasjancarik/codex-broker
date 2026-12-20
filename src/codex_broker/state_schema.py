@@ -79,6 +79,7 @@ def initialize_schema(connection: sqlite3.Connection) -> None:
           request_fingerprint text,
           comparison_hash text,
           cancel_requested integer not null default 0,
+          interrupt_confirmed integer not null default 0,
           dispatch_started integer not null default 0,
           final_reply text,
           bundle_digest text,
@@ -193,6 +194,7 @@ def initialize_schema(connection: sqlite3.Connection) -> None:
         connection.execute("alter table turns add column comparison_hash text")
         connection.execute("alter table turns add column cancel_requested integer not null default 0")
         connection.execute("alter table turns add column dispatch_started integer not null default 0")
+        connection.execute("alter table turns add column interrupt_confirmed integer not null default 0")
         connection.execute("alter table turns add column final_reply text")
         connection.execute("update turns set dispatch_started = 1 where status = 'running'")
     connection.execute("delete from audit_action_counts")

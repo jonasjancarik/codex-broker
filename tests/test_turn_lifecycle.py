@@ -102,3 +102,88 @@ class LifecycleTests(unittest.TestCase):
         for operation in (self.scheduler.lookup_turn, self.scheduler.start_turn):
             with self.assertRaisesRegex(ConflictError, "idempotency_expired"):
                 operation("a", "one", self.body)
+
+    def test_preemptive_cancel_and_late_create(self):
+        with self.assertRaises(NotFoundError):
+            self.scheduler.cancel_by_key("b", "one", self.key)
+        first = self.scheduler.cancel_by_key("a", "one", self.key)
+        self.assertIsNone(first["turnId"])
+        self.restart()
+        self.assertEqual(self.scheduler.cancel_by_key("a", "one", self.key), first)
+        for operation in (self.scheduler.lookup_turn, self.scheduler.start_turn):
+            with self.assertRaisesRegex(ConflictError, "cancelled_before_create"):
+                operation("a", "one", self.body)
+        self.assertEqual(self.scheduler.metrics()["turns_started"], 0)
+
+    def test_startup_and_queued_cancellation(self):
+        entered, release = threading.Event(), threading.Event()
+        checkout = self.services.pool.checkout
+
+        def blocked(**kwargs):
+            entered.set()
+            self.assertTrue(release.wait(5))
+            return checkout(**kwargs)
+
+        with patch.object(self.services.pool, "checkout", blocked), patch.object(
+            self.scheduler, "_ensure_codex_thread", side_effect=AssertionError("cancelled work launched")
+        ) as launch:
+            try:
+                first = self.scheduler.start_turn("a", "one", self.body)
+                self.assertTrue(entered.wait(5))
+                self.assertEqual(self.scheduler.lookup_turn("a", "one", self.key)["status"], "starting")
+                queued = self.body | {"idempotencyKey": "queued", "mode": "queue"}
+                self.assertEqual(self.scheduler.start_turn("a", "one", queued)["status"], "queued")
+                self.assertEqual(self.scheduler.cancel_by_key("a", "one", queued)["cancellationOutcome"], "prevented")
+                stopped = self.scheduler.interrupt_turn("a", "one", first["turnId"])
+                self.assertEqual(stopped["status"], "interrupted")
+                self.assertEqual(self.scheduler.cancel_by_key("a", "one", self.key), stopped)
+            finally:
+                release.set()
+            self.scheduler._wait_for_workers(5)
+            launch.assert_not_called()
+        self.assertEqual(self.scheduler._outstanding_turns, 0)
+        self.assertEqual(len([e for e in self.services.state.list_events(self.owner, "one")
+                              if e["event_type"] == "turn.interrupted"]), 2)
+
+    def test_concurrent_cancel_during_tool_request(self):
+        import os
+        from concurrent.futures import ThreadPoolExecutor
+        from test_broker import wait_interaction
+
+        self.config = replace(self.config, host_response_timeout_seconds=10)
+        with patch.dict(os.environ, {"FAKE_CODEX_REQUEST_MCP_ELICITATION": "1"}):
+            self.restart()
+            request = self.http()
+            turn = self.scheduler.start_turn("a", "one", self.body)
+            wait_interaction(self.services, self.owner, "one")
+            self.assertEqual(self.scheduler.lookup_turn("a", "one", self.key)["status"], "running")
+            path = "threads/one/turns/cancel-by-key"
+            request(path, self.key | {"productCorrelationId": "wrong"}, status=409)
+            with ThreadPoolExecutor(4) as executor:
+                results = list(executor.map(lambda _: request(path, self.key), range(4)))
+            self.assertTrue(all(result["cancellationRequested"] for result in results))
+            final = wait_turn(self.services, "a", "one", turn["turnId"])
+            self.assertEqual(final["cancellationOutcome"], "interrupted")
+            self.assertEqual(final["status"], "interrupted")
+            self.assertEqual(request(path, self.key)["turnId"], turn["turnId"])
+            self.assertEqual(len([e for e in self.services.state.list_events(self.owner, "one")
+                                  if e["event_type"] in ("turn.interrupted", "turn.completed", "turn.failed")]), 1)
+
+    def test_completion_wins_and_restart_does_not_confirm_uncertain_stop(self):
+        turn = self.scheduler.start_turn("a", "one", self.body)
+        final = wait_turn(self.services, "a", "one", turn["turnId"])
+        self.assertEqual(self.scheduler.cancel_by_key("a", "one", self.key), final)
+        self.scheduler._wait_for_workers(5)
+        with patch.object(self.scheduler, "_submit_work"):
+            for key in ("before", "after"):
+                thread = self.scheduler.create_thread("a", {"threadId": key})
+                pending = self.scheduler.start_turn("a", thread["threadId"], self.body)
+                if key == "after":
+                    self.assertTrue(self.services.state.begin_dispatch(self.owner, key, pending["turnId"]))
+                self.services.state.request_cancellation(self.owner, key, pending["turnId"])
+        self.restart()
+        self.assertEqual(self.scheduler.lookup_turn("a", "before", self.key)["cancellationOutcome"], "prevented")
+        unknown = self.scheduler.lookup_turn("a", "after", self.key)
+        self.assertEqual(unknown["cancellationOutcome"], "unknown")
+        self.assertEqual(unknown["errorCode"], "broker_restarted")
+        self.assertEqual(self.scheduler.metrics()["cancellations_unconfirmed"], 1)

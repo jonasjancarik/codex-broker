@@ -236,6 +236,48 @@ class StateStore:
             ).fetchone()
         return row[0] if row else None
 
+    def cancel_unsubmitted(self, owner_hash: str, thread_id: str, key: str) -> None:
+        # Called under the same scheduler gate as admission. The unique hash
+        # also protects the late insert in create_turn.
+        with self._lock, self._conn:
+            self._conn.execute(
+                "insert or ignore into blocked_turn_keys values (?, ?, ?, 'cancelled_before_create')",
+                (owner_hash, thread_id, state_transactions.key_digest(key)),
+            )
+
+    def request_cancellation(self, owner_hash: str, thread_id: str, turn_id: str) -> dict[str, Any] | None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                """update turns set cancel_requested=1, updated_at=?
+                   where owner_hash=? and thread_id=? and turn_id=? and cancel_requested=0
+                   and status in ('starting','running','queued')""",
+                (utc_now(), owner_hash, thread_id, turn_id),
+            )
+            return self.get_turn(owner_hash, thread_id, turn_id)
+
+    def begin_dispatch(self, owner_hash: str, thread_id: str, turn_id: str) -> bool:
+        # Linearization point against cancellation. Never replay a claimed
+        # dispatch, even if the worker crashes before receiving its native ID.
+        now = utc_now()
+        with self._lock, self._conn:
+            return self._conn.execute(
+                """update turns set dispatch_started=1, status='running', started_at=?, updated_at=?
+                   where owner_hash=? and thread_id=? and turn_id=? and status='starting'
+                   and cancel_requested=0 and dispatch_started=0""",
+                (now, now, owner_hash, thread_id, turn_id),
+            ).rowcount == 1
+
+    def lifecycle_counts(self) -> dict[str, int]:
+        with self._lock:
+            row = self._conn.execute(
+                """select count(*) filter (where cancel_requested and completed_at is null),
+                          count(*) filter (where cancel_requested and completed_at is not null
+                            and dispatch_started and not interrupt_confirmed and status!='completed'),
+                          count(*) filter (where error_code='broker_restarted')
+                   from turns"""
+            ).fetchone()
+        return dict(zip(("cancellations_pending", "cancellations_unconfirmed", "recovery_failures"), row))
+
     def create_turn(
         self,
         owner_hash: str,
@@ -379,6 +421,7 @@ class StateStore:
                   error_code = ?, public_message = ?, admin_message = ?,
                   started_at = ?, completed_at = ?, updated_at = ?
                 where owner_hash = ? and thread_id = ? and turn_id = ?
+                  and status in ('starting', 'queued', 'running')
                 """,
                 (
                     updates["status"],
@@ -642,26 +685,31 @@ class StateStore:
                 """
             ).fetchall()
             for row in rows:
+                prevented = row["cancel_requested"] and not row["dispatch_started"]
+                status = "interrupted" if prevented else "failed"
+                reason = "Cancelled before dispatch." if prevented else message
                 self._conn.execute(
                     """
                     update turns
-                    set status = 'failed', error = ?, completed_at = ?, updated_at = ?
+                    set status = ?, error = ?, error_code = ?, completed_at = ?, updated_at = ?
                     where owner_hash = ? and thread_id = ? and turn_id = ?
                     """,
-                    (self._sanitize(message), now, now, row["owner_hash"], row["thread_id"], row["turn_id"]),
+                    (status, self._sanitize(reason), None if prevented else "broker_restarted",
+                     now, now, row["owner_hash"], row["thread_id"], row["turn_id"]),
                 )
                 self._conn.execute(
                     """
                     insert into events(owner_hash, thread_id, turn_id, event_type, payload_json,
                       product_correlation_id, codex_thread_id, codex_turn_id,
                       raw_method, raw_params_json, ambiguous, created_at)
-                    values (?, ?, ?, 'turn.failed', ?, ?, ?, ?, null, null, 0, ?)
+                    values (?, ?, ?, ?, ?, ?, ?, ?, null, null, 0, ?)
                     """,
                     (
                         row["owner_hash"],
                         row["thread_id"],
                         row["turn_id"],
-                        json_dumps(self._sanitize({"message": message, "recovered": True})),
+                        "turn." + status,
+                        json_dumps(self._sanitize({"message": reason, "recovered": True})),
                         row["product_correlation_id"],
                         row["thread_codex_thread_id"],
                         row["codex_turn_id"],

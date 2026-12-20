@@ -168,7 +168,23 @@ def public_thread(thread: dict[str, Any]) -> dict[str, Any]:
 
 
 def public_turn(turn: dict[str, Any], *, usage: dict[str, Any] | None = None) -> dict[str, Any]:
+    terminal = turn["status"] not in {"queued", "starting", "running"}
+    outcome = None
+    if turn.get("cancel_requested"):
+        if not terminal:
+            outcome = "pending"
+        elif not turn.get("dispatch_started"):
+            outcome = "prevented"
+        elif turn["status"] == "completed":
+            outcome = "completed"
+        elif turn.get("interrupt_confirmed"):
+            outcome = "interrupted"
+        else:
+            outcome = "unknown"
     return {
+        "terminal": terminal,
+        "cancellationRequested": bool(turn.get("cancel_requested")),
+        "cancellationOutcome": outcome,
         "threadId": turn["thread_id"],
         "turnId": turn["turn_id"],
         "codexTurnId": turn.get("codex_turn_id"),
