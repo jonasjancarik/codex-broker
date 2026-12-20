@@ -1315,7 +1315,7 @@ class BrokerTests(unittest.TestCase):
                 second = services.scheduler.start_turn(
                     owner_id,
                     thread["threadId"],
-                    {"input": [{"type": "text", "text": "retry"}], "idempotencyKey": "host-turn-1"},
+                    {"input": [{"type": "text", "text": "once"}], "idempotencyKey": "host-turn-1"},
                 )
 
                 self.assertEqual(second["turnId"], first["turnId"])

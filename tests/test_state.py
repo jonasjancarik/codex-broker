@@ -233,8 +233,8 @@ class StateStoreTests(unittest.TestCase):
             state = StateStore(path)
             state.close()
             with sqlite3.connect(path) as connection:
-                self.assertEqual(connection.execute("pragma user_version").fetchone()[0], 3)
-                connection.execute("pragma user_version = 4")
+                self.assertEqual(connection.execute("pragma user_version").fetchone()[0], 4)
+                connection.execute("pragma user_version = 5")
             with self.assertRaisesRegex(RuntimeError, "incompatible"):
                 StateStore(path)
 

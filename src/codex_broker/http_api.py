@@ -223,6 +223,9 @@ class BrokerHandler(BaseHTTPRequestHandler):
         if len(tail) < 1:
             self._json({"error": "not_found"}, HTTPStatus.NOT_FOUND)
             return
+        if method == "POST" and tail == ["lookup"]:
+            self._json(self.broker.scheduler.lookup_turn(owner_id, thread_id, self._read_json()))
+            return
         turn_id = tail[0]
         if method == "GET" and len(tail) == 1:
             self._json(self.broker.scheduler.get_turn(owner_id, thread_id, turn_id))

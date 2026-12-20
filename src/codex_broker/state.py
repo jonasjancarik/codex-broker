@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from . import state_schema, state_transactions
+from .scheduler_errors import ConflictError
 from .security import SecretSanitizer
 from .util import ensure_dir, json_dumps, json_loads, random_id, utc_now
 
@@ -227,6 +228,14 @@ class StateStore:
             ).fetchone()
         return self._turn_from_row(row) if row else None
 
+    def blocked_key(self, owner_hash: str, thread_id: str, key: str) -> str | None:
+        with self._lock:
+            row = self._conn.execute(
+                "select reason from blocked_turn_keys where owner_hash=? and thread_id=? and key_hash=?",
+                (owner_hash, thread_id, state_transactions.key_digest(key)),
+            ).fetchone()
+        return row[0] if row else None
+
     def create_turn(
         self,
         owner_hash: str,
@@ -245,6 +254,7 @@ class StateStore:
         product_correlation_id: str | None,
         status: str,
         request_fingerprint: str | None = None,
+        comparison_hash: str | None = None,
         bundle_digest: str | None = None,
         resolved_options: dict[str, Any] | None = None,
         broker_version: str | None = None,
@@ -262,12 +272,19 @@ class StateStore:
         turn_id = random_id("turn")
         with self._lock, self._conn:
             if idempotency_key:
+                blocked = self.blocked_key(owner_hash, thread_id, idempotency_key)
+                if blocked:
+                    raise ConflictError(blocked)
                 existing = self._conn.execute(
                     "select * from turns where owner_hash = ? and thread_id = ? and idempotency_key = ?",
                     (owner_hash, thread_id, idempotency_key),
                 ).fetchone()
                 if existing:
                     result = self._turn_from_row(existing)
+                    if (result.get("comparison_hash") or result.get("request_fingerprint")) != (
+                        comparison_hash if result.get("comparison_hash") else request_fingerprint
+                    ):
+                        raise ConflictError("idempotency_conflict")
                     result["_created"] = False
                     return result
             self._conn.execute(
@@ -276,10 +293,10 @@ class StateStore:
                   owner_hash, thread_id, turn_id, auth_principal_hash, auth_profile_instance_id,
                   profile, config_profile, bundle_id, cwd,
                   host_app, mode, idempotency_key, product_correlation_id, status, input_json,
-                  request_fingerprint, bundle_digest, resolved_options_json, broker_version,
+                  request_fingerprint, comparison_hash, bundle_digest, resolved_options_json, broker_version,
                   created_at, updated_at
                 )
-                values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     owner_hash,
@@ -298,6 +315,7 @@ class StateStore:
                     status,
                     json_dumps(input_items),
                     request_fingerprint,
+                    comparison_hash,
                     bundle_digest,
                     json_dumps(self._sanitize(resolved_options)) if resolved_options is not None else None,
                     broker_version,

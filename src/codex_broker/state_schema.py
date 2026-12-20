@@ -5,12 +5,12 @@ import sqlite3
 from .util import utc_now
 
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 
 def initialize_schema(connection: sqlite3.Connection) -> None:
     version = int(connection.execute("pragma user_version").fetchone()[0])
-    if version not in {0, SCHEMA_VERSION}:
+    if version not in {0, 3, SCHEMA_VERSION}:
         raise RuntimeError(
             f"State database schema version {version} is incompatible with this broker "
             f"(expected {SCHEMA_VERSION}); start with an empty data directory."
@@ -77,6 +77,10 @@ def initialize_schema(connection: sqlite3.Connection) -> None:
           public_message text,
           admin_message text,
           request_fingerprint text,
+          comparison_hash text,
+          cancel_requested integer not null default 0,
+          dispatch_started integer not null default 0,
+          final_reply text,
           bundle_digest text,
           resolved_options_json text,
           broker_version text,
@@ -85,6 +89,13 @@ def initialize_schema(connection: sqlite3.Connection) -> None:
           completed_at text,
           updated_at text not null,
           primary key (owner_hash, thread_id, turn_id)
+        );
+        create table if not exists blocked_turn_keys (
+          owner_hash text not null,
+          thread_id text not null,
+          key_hash text not null,
+          reason text not null,
+          primary key(owner_hash, thread_id, key_hash)
         );
         create unique index if not exists idx_turn_idempotency
           on turns(owner_hash, thread_id, idempotency_key)
@@ -177,6 +188,13 @@ def initialize_schema(connection: sqlite3.Connection) -> None:
         );
         """
     )
+    if version == 3:
+        # The schema, backfill and version stamp commit together.
+        connection.execute("alter table turns add column comparison_hash text")
+        connection.execute("alter table turns add column cancel_requested integer not null default 0")
+        connection.execute("alter table turns add column dispatch_started integer not null default 0")
+        connection.execute("alter table turns add column final_reply text")
+        connection.execute("update turns set dispatch_started = 1 where status = 'running'")
     connection.execute("delete from audit_action_counts")
     connection.execute(
         "insert into audit_action_counts(action, count) select action, count(*) from audit_logs group by action"

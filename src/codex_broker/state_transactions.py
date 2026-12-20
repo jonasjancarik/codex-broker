@@ -1,8 +1,13 @@
 from __future__ import annotations
 
+import hashlib
 from typing import Any, Protocol
 
 from .util import json_dumps, utc_now
+
+
+def key_digest(key: str) -> str:
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()
 
 
 class StateConnection(Protocol):
@@ -100,6 +105,15 @@ def finalize_turn(
 def prune_history_before(state: StateConnection, cutoff: str) -> dict[str, int]:
     counts: dict[str, int] = {}
     with state._lock, state._conn:
+        keys = state._conn.execute(
+            """select owner_hash, thread_id, idempotency_key from turns
+               where completed_at < ? and status not in ('starting', 'queued', 'running')
+               and idempotency_key is not null""", (cutoff,)
+        )
+        state._conn.executemany(
+            "insert or ignore into blocked_turn_keys values (?, ?, ?, 'idempotency_expired')",
+            ((owner, thread, key_digest(key)) for owner, thread, key in keys),
+        )
         for table, timestamp, extra in (
             ("events", "created_at", ""),
             ("audit_logs", "created_at", ""),

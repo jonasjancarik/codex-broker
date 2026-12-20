@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import threading
 import re
@@ -533,6 +534,29 @@ class TurnScheduler:
             danger_full_access_authorized=danger_full_access_authorized,
         )
 
+    @staticmethod
+    def _turn_key(body: dict[str, Any]) -> str:
+        key = body.get("idempotencyKey")
+        if not isinstance(key, str) or not key.strip():
+            raise ValueError("idempotencyKey must be a non-empty string.")
+        return key
+
+    def lookup_turn(self, owner_id: str, thread_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        key = self._turn_key(body)
+        owner_hash = self.auth.hash_owner(owner_id)
+        turn = self.state.find_turn_by_idempotency(owner_hash, thread_id, key)
+        if not turn:
+            blocked = self.state.blocked_key(owner_hash, thread_id, key)
+            if blocked:
+                raise ConflictError(blocked)
+            raise NotFoundError("turn_not_found")
+        return self._turn_response(owner_id, turn)
+
+    def _turn_response(self, owner_id: str, turn: dict[str, Any]) -> dict[str, Any]:
+        public = self._public_turn(turn)
+        public["streamUrl"] = self._stream_url(owner_id, turn["thread_id"], turn["turn_id"])
+        return public
+
     def _start_turn(
         self,
         owner_id: str,
@@ -551,6 +575,31 @@ class TurnScheduler:
         thread = self.state.get_thread(owner_hash, thread_id)
         if not thread:
             raise NotFoundError("Thread not found.")
+        key = self._turn_key(body) if body.get("idempotencyKey") is not None else None
+        fingerprint = hashlib.sha256(json_dumps(request_body).encode("utf-8")).hexdigest()
+        comparison = hashlib.sha256(json.dumps(
+            request_body, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False,
+        ).encode("utf-8")).hexdigest() if key else None
+
+        def replay() -> dict[str, Any] | None:
+            if not key:
+                return None
+            existing = self.state.find_turn_by_idempotency(owner_hash, thread_id, key)
+            if existing:
+                if existing.get("comparison_hash"):
+                    matches = existing["comparison_hash"] == comparison
+                else:
+                    matches = existing.get("request_fingerprint") == fingerprint
+                if not matches:
+                    raise ConflictError("idempotency_conflict")
+                return self._turn_response(owner_id, existing)
+            blocked = self.state.blocked_key(owner_hash, thread_id, key)
+            if blocked:
+                raise ConflictError(blocked)
+            return None
+
+        if existing := replay():
+            return existing
         scope = scheduler_threads.validate_turn_auth_binding(self, owner_id, thread, body)
         if thread["status"] == "archived":
             raise ConflictError("Thread is archived.")
@@ -562,18 +611,13 @@ class TurnScheduler:
         if mode not in {"reject", "queue", "steer"}:
             raise ValueError("mode must be reject, queue, or steer.")
         if mode == "steer":
+            if key:
+                raise ConflictError("idempotency_not_supported_for_steering")
             steered = self._steer_active(owner_hash, thread_id, input_items)
             if steered:
                 return steered
             mode = "reject"
-        key = body.get("idempotencyKey")
         correlation_id = body.get("productCorrelationId") or body.get("correlationId")
-        if isinstance(key, str) and key:
-            existing = self.state.find_turn_by_idempotency(owner_hash, thread_id, key)
-            if existing:
-                public = self._public_turn(existing)
-                public["streamUrl"] = self._stream_url(owner_id, thread_id, existing["turn_id"])
-                return public
         bundle_id = str(body.get("bundleId") or thread.get("bundle_id") or "") or None
         config_profile = self._request_config_profile(body, thread.get("config_profile") or "default")
         config_profile_config = self._config_profile_config(config_profile)
@@ -592,12 +636,8 @@ class TurnScheduler:
             danger_full_access_authorized=danger_full_access_authorized,
         )
         with self._gates_lock:
-            if isinstance(key, str) and key:
-                existing = self.state.find_turn_by_idempotency(owner_hash, thread_id, key)
-                if existing:
-                    public = self._public_turn(existing)
-                    public["streamUrl"] = self._stream_url(owner_id, thread_id, existing["turn_id"])
-                    return public
+            if existing := replay():
+                return existing
             gate = self._gate_locked(owner_hash, thread_id)
             if gate.active_context and gate.active_context.allow_continuation and (
                 not isinstance(compat, OpenAICompatTurn) or compat.resume_context is not gate.active_context
@@ -626,7 +666,8 @@ class TurnScheduler:
                 idempotency_key=key if isinstance(key, str) and key else None,
                 product_correlation_id=correlation_id if isinstance(correlation_id, str) and correlation_id else None,
                 status="queued" if busy else "starting",
-                request_fingerprint=hashlib.sha256(json_dumps(request_body).encode("utf-8")).hexdigest(),
+                request_fingerprint=fingerprint,
+                comparison_hash=comparison,
                 bundle_digest=bundle.digest if bundle else None,
                 resolved_options={
                     "authPrincipalHash": scope.auth_principal_hash,
@@ -671,18 +712,14 @@ class TurnScheduler:
                 else:
                     gate.running = True
                     self._submit_work(work)
-        public = self._public_turn(turn)
-        public["streamUrl"] = self._stream_url(owner_id, thread_id, turn["turn_id"])
-        return public
+        return self._turn_response(owner_id, turn)
 
     def get_turn(self, owner_id: str, thread_id: str, turn_id: str) -> dict[str, Any]:
         owner_hash = self.auth.hash_owner(owner_id)
         turn = self.state.get_turn(owner_hash, thread_id, turn_id)
         if not turn:
             raise NotFoundError("Turn not found.")
-        public = self._public_turn(turn)
-        public["streamUrl"] = self._stream_url(owner_id, thread_id, turn_id)
-        return public
+        return self._turn_response(owner_id, turn)
 
     def steer_turn(self, owner_id: str, thread_id: str, turn_id: str, body: dict[str, Any]) -> dict[str, Any]:
         owner_hash = self.auth.hash_owner(owner_id)

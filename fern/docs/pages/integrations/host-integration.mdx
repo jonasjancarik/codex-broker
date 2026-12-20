@@ -192,3 +192,37 @@ marking the product job successful.
 - Keep product authorization inside the host app, including hosted tool endpoints.
 - Prefer configuration profiles and reviewed bundles over ad hoc per-request behavior.
 - Give each OpenAI-compatible client the narrowest practical server-side binding.
+
+## Recover a submission
+
+Send `POST /v1/owners/{ownerId}/threads/{threadId}/turns/lookup` with
+`{"idempotencyKey":"reservation/1"}` using the internal credential. This is a
+read-only lookup. A 200 returns the same Turn as GET by ID, including queued
+and starting work. A 404 `turn_not_found` means no committed match was visible
+at the read. An in-flight submit can still win later. Use cancellation to
+exclude that possibility. Keys are exact, nonblank strings scoped to the owner
+and thread. Owner IDs come from the trusted host, never from a browser.
+
+Retry a lost response with the original body. A changed field, including
+options, correlation, mode or preconditions, gives 409 `idempotency_conflict`.
+New records compare recursively sorted object keys while preserving array order.
+A replay returns the first execution even if a mount changed. Steering is an
+operation on an existing turn and cannot take an idempotency key.
+Raw-event pruning and event limits do not remove the lookup. When history
+pruning removes a turn, Broker keeps a hash of its key and rejects lookup or
+reuse with 409 `idempotency_expired`. Previously pruned records cannot be
+reconstructed during upgrade.
+
+The public `execution.requestFingerprint` stays compatible with 0.13.21. Hash
+the original parsed JSON body, including the key, in received member order.
+Serialize compactly as Python 3.12 `json.dumps(body, ensure_ascii=False,
+separators=(",", ":"))`, UTF-8 without a BOM or trailing newline, then SHA-256
+in lowercase hex. No Unicode normalization, slash escaping or whitespace
+outside strings. Use unique object keys and preserve number types. For a
+portable implementation send strings, booleans, null, arrays, objects and
+safe integers with the exact bytes of JavaScript `JSON.stringify(body)` and
+hash those bytes. For floats, Python uses shortest round-trip decimal with
+a decimal point for integral floats in fixed notation, scientific notation
+for exponents below -4 or at least 16, lowercase e and a signed exponent
+of at least two digits. Schema 3 records only have this original fingerprint,
+so replay their exact payload including member order.
