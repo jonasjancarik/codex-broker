@@ -32,6 +32,13 @@ def _bool_env(name: str, default: bool = False) -> bool:
     return raw.lower() in {"1", "true", "yes", "on"}
 
 
+def _strict_owners() -> bool:
+    value = os.getenv("CODEX_BROKER_REQUIRE_OWNER_MAPPING", "false").strip().lower()
+    if value not in {"true", "false", "1", "0"}:
+        raise ValueError("CODEX_BROKER_REQUIRE_OWNER_MAPPING must be true or false.")
+    return value in {"true", "1"}
+
+
 def _csv(value: str | None, default: str = "") -> tuple[str, ...]:
     raw = value if value is not None else default
     return tuple(item.strip() for item in raw.split(",") if item.strip())
@@ -209,6 +216,7 @@ class BrokerConfig:
     codex_passthrough_env: tuple[str, ...] = ()
     config_profiles: dict[str, dict[str, Any]] = field(default_factory=dict)
     auth_principal_mappings: dict[str, str] = field(default_factory=dict)
+    require_owner_mapping: bool = False
     client_name: str = "codex_broker"
     client_title: str = "Codex Broker"
     client_version: str = __version__
@@ -234,6 +242,8 @@ class BrokerConfig:
         for name in ("openai_tool_idle_seconds", "openai_tool_max_age_seconds", "openai_tool_max_retained", "openai_tool_max_retained_per_owner"):
             if getattr(self, name) <= 0:
                 raise ValueError(f"{name} must be greater than zero.")
+        if self.require_owner_mapping and not self.internal_key:
+            raise ValueError("Strict owner mapping requires an internal key.")
         if not self.codex_command:
             raise ValueError("Codex command must not be empty.")
         if self.max_active_turns < 0:
@@ -351,6 +361,7 @@ class BrokerConfig:
             shutdown_drain_timeout_seconds=float(os.environ.get("CODEX_BROKER_SHUTDOWN_DRAIN_TIMEOUT_SECONDS", "30")),
             config_profiles=_config_profiles(),
             auth_principal_mappings=_auth_principal_mappings(),
+            require_owner_mapping=_strict_owners(),
             max_queued_turns=_int_env("CODEX_BROKER_MAX_QUEUED_TURNS", 1000),
             hosted_tool_max_response_bytes=_int_env(
                 "CODEX_BROKER_HOSTED_TOOL_MAX_RESPONSE_BYTES",

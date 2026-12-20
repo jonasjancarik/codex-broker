@@ -34,6 +34,8 @@ class AuthPrincipalPolicy:
     def resolve(self, owner_id: str, requested_auth_principal_id: str | None = None) -> AuthScope:
         if not isinstance(owner_id, str) or not owner_id:
             raise ValueError("ownerId must be a non-empty string.")
+        if self.config.require_owner_mapping and owner_id not in self._mappings:
+            raise AuthPrincipalPolicyError("Owner is not permitted.")
         configured_principal_id = self._mappings.get(owner_id, owner_id)
         if requested_auth_principal_id is not None:
             if not isinstance(requested_auth_principal_id, str) or not requested_auth_principal_id:
@@ -54,6 +56,6 @@ class AuthPrincipalPolicy:
 
     def _owner_count(self, principal_id: str) -> int:
         owners = {owner_id for owner_id, target in self._mappings.items() if target == principal_id}
-        if self._mappings.get(principal_id, principal_id) == principal_id:
+        if not self.config.require_owner_mapping and self._mappings.get(principal_id, principal_id) == principal_id:
             owners.add(principal_id)
         return len(owners)

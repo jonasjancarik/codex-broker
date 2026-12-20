@@ -53,11 +53,13 @@ class LifecycleTests(unittest.TestCase):
         self.addCleanup(worker.join, 2)
         self.addCleanup(server.shutdown)
 
-        def request(path, body=None, *, status=200, method="POST", owner="a"):
+        def request(path, body=None, *, status=200, method="POST", owner="a", compat=False):
             conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
             try:
-                conn.request(method, f"/v1/owners/{owner}/{path}", json.dumps(body) if body else None,
-                             {"Authorization": "Bearer test-key", "Content-Type": "application/json"})
+                url = f"/v1/{path}" if compat else f"/v1/owners/{owner}/{path}"
+                key = "blocked" if compat else "test-key"
+                conn.request(method, url, json.dumps(body) if body else None,
+                             {"Authorization": "Bearer " + key, "Content-Type": "application/json"})
                 resp = conn.getresponse()
                 result = json.loads(resp.read())
                 self.assertEqual(resp.status, status, result)
@@ -341,3 +343,21 @@ class LifecycleTests(unittest.TestCase):
         self.scheduler._persist_context_terminal(ctx)
         self.assertEqual(self.scheduler.lookup_turn("a", "one", self.key)["finalReply"], REDACTED)
         self.assertEqual(self.services.state._conn.execute("select final_reply from turns").fetchone()[0], REDACTED)
+
+    def test_strict_mapping_denies_unmapped_owners_on_every_route(self):
+        from codex_broker.openai_auth import compatibility_key_digest
+        self.config = replace(self.config, require_owner_mapping=True,
+            auth_principal_mappings={"b": "shared"},
+            openai_compat_bindings={compatibility_key_digest("blocked"): {"ownerId": "a"}})
+        self.restart()
+        request = self.http()
+        for path, method in (("threads/one", "GET"), ("threads/one/events", "GET"),
+                             ("threads/one/turns/lookup", "POST"), ("threads/one/turns/cancel-by-key", "POST"),
+                             ("threads/one", "DELETE"), ("auth/status", "GET"), ("audit-logs", "GET"),
+                             ("bundles/research/readiness", "GET"), ("threads", "POST")):
+            request(path, self.key, method=method, status=403)
+        request("threads", {"threadId": "one"}, owner="shared", status=403)
+        request("threads", {"threadId": "one"}, owner="b", status=201)
+        self.assertFalse(self.services.auth.resolve_scope("b").shared_auth_principal)
+        for path in ("models", "responses/missing", "responses/missing/input_items"):
+            request(path, method="GET", status=403, compat=True)

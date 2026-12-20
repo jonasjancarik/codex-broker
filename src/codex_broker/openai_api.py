@@ -37,6 +37,7 @@ from .openai_protocol import (
     turn_id_from_response,
     validate_tool_history,
 )
+from .identity import AuthPrincipalPolicyError
 from .scheduler_errors import ActiveTurnError, ConflictError, NotFoundError
 from .util import json_dumps, json_log
 
@@ -72,6 +73,12 @@ def handle_openai_route(
             binding = handler.broker.openai_auth.resolve_authorization(handler.headers.get("Authorization"))
         except OpenAICompatAuthError as exc:
             raise authentication_error() from exc
+        if handler.broker.config.require_owner_mapping:
+            try:
+                handler.broker.auth.resolve_scope(binding.owner_id)
+            except AuthPrincipalPolicyError as exc:
+                raise OpenAIProtocolError("Owner is not permitted.", status=HTTPStatus.FORBIDDEN,
+                                          code="owner_not_permitted") from exc
         if method == "GET" and path == "/v1/models":
             handler._json(_model_list(handler.broker, binding))
             return True

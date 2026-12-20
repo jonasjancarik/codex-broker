@@ -69,6 +69,9 @@ class BrokerHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802 - stdlib handler API.
         self._dispatch("GET")
 
+    def do_DELETE(self) -> None:  # noqa: N802 - stdlib handler API.
+        self._dispatch("DELETE")
+
     def do_POST(self) -> None:  # noqa: N802 - stdlib handler API.
         self._dispatch("POST")
 
@@ -110,6 +113,8 @@ class BrokerHandler(BaseHTTPRequestHandler):
                 return
             if len(segments) >= 4 and segments[:2] == ["v1", "owners"]:
                 owner_id = segments[2]
+                if self.broker.config.require_owner_mapping:
+                    self.broker.auth.resolve_scope(owner_id)
                 self._owner_route(method, segments[3:], owner_id, query)
                 return
             self._json({"error": "not_found"}, HTTPStatus.NOT_FOUND)

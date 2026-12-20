@@ -361,3 +361,15 @@ Run with:
 ```bash
 uv run codex-broker
 ```
+
+## Restrict owners
+
+Set `CODEX_BROKER_REQUIRE_OWNER_MAPPING=true` to require an internal key and
+explicit entries in the principal map for every owner, including service
+owners used by OpenAI-compatible bindings. Use a self-mapping for a dedicated
+account. An empty map denies all owners. A principal named only as a map
+value has no owner access. Unmapped owners receive 403, including on reads,
+cancellation and deletion. The default is false for compatibility.
+Restart to apply map changes. Drain work and reconcile reservations before
+removing a mapping. The trusted backend must still authenticate the user and
+select the correct owner. The internal key can act for all mapped owners.
