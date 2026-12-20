@@ -793,7 +793,7 @@ class AppServerRoutingTests(unittest.TestCase):
             self.assertEqual(payload["line"], "not json access_token=<redacted>")
             self.assertNotIn("secret-token", stream.getvalue())
 
-    def test_early_thread_notification_attaches_to_single_active_context_as_ambiguous(self) -> None:
+    def test_early_thread_notification_waits_for_matching_registration(self) -> None:
         client = AppServerClient.__new__(AppServerClient)
         client._contexts_lock = threading.RLock()
         context = FakeContext()
@@ -801,12 +801,37 @@ class AppServerRoutingTests(unittest.TestCase):
         client._contexts_by_thread = {}
         client._contexts_by_turn = {}
 
+        client._pending_threads = {}
+        client._handle_notification("thread/started", {"thread": {"id": "other"}})
         client._handle_notification("thread/started", {"thread": {"id": "codex_thread_1"}})
+        self.assertIsNone(context.codex_thread_id)
+        self.assertEqual(context.notifications, [])
+        client.register_thread_for_context(context, "codex_thread_1")
 
         self.assertEqual(context.codex_thread_id, "codex_thread_1")
         self.assertEqual(client._contexts_by_thread["codex_thread_1"], context)
         self.assertEqual(context.notifications[0][0], "thread/started")
-        self.assertTrue(context.notifications[0][2])
+        self.assertFalse(context.notifications[0][2])
+        self.assertEqual(len(context.notifications), 1)
+
+    def test_explicit_mismatched_turn_or_thread_cannot_complete_current_turn(self):
+        client = AppServerClient.__new__(AppServerClient)
+        client._contexts_lock = threading.RLock()
+        first, second = FakeContext(), FakeContext()
+        first.codex_thread_id, first.codex_turn_id = "one", "current"
+        second.codex_thread_id, second.codex_turn_id = "two", "other"
+        client._contexts = {first, second}
+        client._contexts_by_thread = {"one": first, "two": second}
+        client._contexts_by_turn = {"current": first, "other": second}
+        client._pending_notifications_by_turn = {}
+        for method in ("turn/started", "turn/completed", "turn/interrupted", "item/completed"):
+            for wrong in ("previous", "other"):
+                client._handle_notification(method, {"threadId": "one", "turnId": wrong})
+        self.assertEqual(first.notifications + second.notifications, [])
+        self.assertEqual(first.codex_turn_id, "current")
+        client._handle_notification("turn/completed", {"threadId": "one", "turn": {"id": "current"}})
+        self.assertEqual(len(first.notifications), 1)
+        self.assertFalse(first.notifications[0][2])
 
     def test_unknown_ids_do_not_guess_between_multiple_active_contexts(self) -> None:
         client = AppServerClient.__new__(AppServerClient)
@@ -843,7 +868,7 @@ class AppServerRoutingTests(unittest.TestCase):
         client.register_turn_for_context(second, "codex_turn_1")
 
         self.assertEqual(first.notifications, [])
-        self.assertEqual(second.notifications, [("item/agentMessage/delta", {"turnId": "codex_turn_1", "delta": "early"}, True)])
+        self.assertEqual(second.notifications, [("item/agentMessage/delta", {"turnId": "codex_turn_1", "delta": "early"}, False)])
         self.assertEqual(client._pending_notifications_by_turn, {})
 
     def test_host_can_resolve_pending_command_approval(self) -> None:

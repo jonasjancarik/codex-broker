@@ -58,7 +58,19 @@ The broker validates `threadId` and optional `turnId` before opening the SSE res
 | `plan.updated`, `plan.delta`, `goal.updated`, `goal.cleared`, `review.entered`, `review.exited` | Plan, goal, and review-mode surfaces normalized from Codex app-server notifications. |
 | `error` | Normalized Codex app-server error payload. |
 
-When `ambiguous` is `true`, the broker attached an early app-server notification to the best known active context before all Codex metadata was available. Host consumers may display the event, but should avoid treating the Codex ids on that event as authoritative.
+Treat `ambiguous: true` as diagnostic only. Never settle a charge, approve a
+tool, or save answer text based on it. Broker matches early registration to
+the native start response by ID. An explicit turn ID must match its registered
+turn, including the thread ID when supplied. A late notification for an older
+turn cannot complete a newer turn on the same thread. A terminal notification
+without a native turn ID is ignored.
+
+Resume with `after=<last committed event ID>` and the same `turnId`. IDs
+increase across the database, so gaps are normal. Persist each cursor with
+its effects and ignore duplicates. SSE remains open across terminal events.
+Broker commits terminal state and its one terminal event together. Event
+limits and history pruning at startup can remove earlier frames. Raw-field
+pruning alone leaves the normalized event intact.
 
 OpenAI-compatible streaming is assembled from these durable events but uses
 the Responses or Chat Completions wire contract instead of this native broker

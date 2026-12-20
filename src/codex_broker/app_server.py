@@ -42,6 +42,7 @@ _CODEX_VERSION_CACHE_LOCK = threading.Lock()
 
 @dataclass
 class JsonRpcWaiter:
+    starting_turn: TurnContext | None = None
     event: threading.Event = field(default_factory=threading.Event)
     response: dict[str, Any] | None = None
     error: BaseException | None = None
@@ -145,6 +146,7 @@ class AppServerClient:
         self._contexts: set[TurnContext] = set()
         self._contexts_by_thread: dict[str, TurnContext] = {}
         self._contexts_by_turn: dict[str, TurnContext] = {}
+        self._pending_threads: dict[str, tuple[str, dict[str, Any]]] = {}
         self._pending_notifications_by_turn: dict[str, list[tuple[str, dict[str, Any], bool]]] = {}
         self._pending_interactions: dict[str, PendingServerInteraction] = {}
         self._pending_interactions_lock = threading.RLock()
@@ -242,6 +244,9 @@ class AppServerClient:
             request_id = self._next_request_id
             self._next_request_id += 1
             waiter = JsonRpcWaiter()
+            if method == "turn/start" and params:
+                with self._contexts_lock:
+                    waiter.starting_turn = self._contexts_by_thread.get(params.get("threadId"))
             self._waiters[request_id] = waiter
         try:
             self.send({"id": request_id, "method": method, "params": params or {}})
@@ -283,6 +288,9 @@ class AppServerClient:
     def unregister_context(self, context: TurnContext) -> None:
         with self._contexts_lock:
             self._contexts.discard(context)
+            if not self._contexts:
+                self._pending_threads.clear()
+                self._pending_notifications_by_turn.clear()
             for key, value in list(self._contexts_by_thread.items()):
                 if value is context:
                     self._contexts_by_thread.pop(key, None)
@@ -294,14 +302,19 @@ class AppServerClient:
         context.register_thread(codex_thread_id)
         with self._contexts_lock:
             self._contexts_by_thread[codex_thread_id] = context
+            pending = getattr(self, "_pending_threads", {}).pop(codex_thread_id, None)
+            if pending:
+                context.handle_notification(*pending, ambiguous=False)
 
     def register_turn_for_context(self, context: TurnContext, codex_turn_id: str) -> None:
-        context.register_turn(codex_turn_id)
         with self._contexts_lock:
+            if self._contexts_by_turn.get(codex_turn_id) is context:
+                return
+            context.register_turn(codex_turn_id)
             self._contexts_by_turn[codex_turn_id] = context
-            pending = self._pending_notifications_by_turn.pop(codex_turn_id, [])
-        for method, params, ambiguous in pending:
-            context.handle_notification(method, params, ambiguous=ambiguous)
+            for method, params, _ in self._pending_notifications_by_turn.pop(codex_turn_id, []):
+                if notification_thread_id(params) in (None, context.codex_thread_id):
+                    context.handle_notification(method, params, ambiguous=False)
 
     def close(self) -> None:
         if self._closed:
@@ -480,6 +493,13 @@ class AppServerClient:
             with self._request_lock:
                 waiter = self._waiters.get(int(message_id)) if isinstance(message_id, int) else None
             if waiter:
+                # Bind the authoritative response before reading the next
+                # notification or tool request, even if the worker is asleep.
+                result = message.get("result")
+                if waiter.starting_turn and isinstance(result, dict):
+                    turn_id = notification_turn_id(result)
+                    if turn_id:
+                        self.register_turn_for_context(waiter.starting_turn, turn_id)
                 waiter.response = message
                 waiter.event.set()
                 return
@@ -497,51 +517,55 @@ class AppServerClient:
         else:
             self._handle_notification(method, params)
 
-    def _context_for_params(
-        self,
-        params: dict[str, Any],
-        *,
-        allow_unbound_thread: bool = False,
-    ) -> tuple[TurnContext | None, bool]:
+    def _context_for_params(self, params: dict[str, Any]) -> tuple[TurnContext | None, bool]:
         turn_id = notification_turn_id(params)
         thread_id = notification_thread_id(params)
         with self._contexts_lock:
-            if turn_id and turn_id in self._contexts_by_turn:
-                return self._contexts_by_turn[turn_id], False
-            if thread_id and thread_id in self._contexts_by_thread:
-                return self._contexts_by_thread[thread_id], False
-            if turn_id or thread_id:
-                if allow_unbound_thread and thread_id and not turn_id and len(self._contexts) == 1:
-                    context = next(iter(self._contexts))
-                    if context.codex_thread_id is None:
-                        return context, True
-                return None, True
+            if turn_id:
+                context = self._contexts_by_turn.get(turn_id)
+                if context is None or (thread_id and self._contexts_by_thread.get(thread_id) is not context):
+                    return None, True
+                return context, False
+            if thread_id:
+                context = self._contexts_by_thread.get(thread_id)
+                return context, context is None
             if len(self._contexts) == 1:
                 return next(iter(self._contexts)), True
-        return None, False
+        return None, True
 
     def _handle_notification(self, method: str, params: dict[str, Any]) -> None:
-        context, ambiguous = self._context_for_params(
-            params,
-            allow_unbound_thread=method in {"thread/started", "thread/resumed"},
-        )
-        if method in {"thread/started", "thread/resumed"} and context:
-            thread_id = notification_thread_id(params)
-            if thread_id:
-                self.register_thread_for_context(context, thread_id)
-        if method == "turn/started" and context:
-            turn_id = notification_turn_id(params)
-            if turn_id:
-                self.register_turn_for_context(context, turn_id)
-        if context:
-            context.handle_notification(method, params, ambiguous=ambiguous)
-            return
         turn_id = notification_turn_id(params)
-        if turn_id:
-            with self._contexts_lock:
-                pending = self._pending_notifications_by_turn.setdefault(turn_id, [])
-                pending.append((method, params, True))
-                self._pending_notifications_by_turn[turn_id] = pending[-50:]
+        thread_id = notification_thread_id(params)
+        with self._contexts_lock:
+            context, ambiguous = self._context_for_params(params)
+            if method in {"thread/started", "thread/resumed"}:
+                if not thread_id or turn_id:
+                    return
+                if not context:
+                    if any(c.codex_thread_id is None for c in self._contexts):
+                        if len(self._pending_threads) >= 64:
+                            self._pending_threads.pop(next(iter(self._pending_threads)))
+                        self._pending_threads[thread_id] = (method, params)
+                    return
+            if not context and turn_id:
+                # A known thread with another registered turn is stale. Never
+                # let its late completion bind or terminate the current turn.
+                known = self._contexts_by_thread.get(thread_id) if thread_id else None
+                if thread_id and (not known or known.codex_turn_id):
+                    return
+                if turn_id in self._contexts_by_turn or not any(c.codex_turn_id is None for c in self._contexts):
+                    return
+                pending = self._pending_notifications_by_turn
+                if turn_id not in pending and len(pending) >= 64:
+                    pending.pop(next(iter(pending)))
+                pending[turn_id] = [*pending.get(turn_id, [])[-49:], (method, params, True)]
+                return
+        if context:
+            if not turn_id and method in {"turn/started", "turn/completed", "turn/interrupted"}:
+                return
+            if not turn_id and method in {"item/completed", "item/agentMessage/delta"}:
+                ambiguous = True
+            context.handle_notification(method, params, ambiguous=ambiguous)
 
     def _handle_server_request(self, method: str, message_id: Any, params: dict[str, Any]) -> None:
         try:
