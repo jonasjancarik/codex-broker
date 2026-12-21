@@ -640,7 +640,7 @@ ordered by increasing event ID. Omit the cursor for the first page.
 
 Drain active work, stop Broker and back up the complete data directory,
 including SQLite sidecars and the owner hash key. Start one instance against
-a copy first. Startup migrates schema 3, both schema 4 variants and schema 5 to schema 6. Rollback requires the matching pre-upgrade backup.
+a copy first. Startup migrates schema 3, both schema 4 variants and schemas 5–6 to schema 7. Rollback requires the matching pre-upgrade backup.
 Do not start an older image on migrated state or discard the data directory.
 
 Hosts should handle changed-key conflicts, send steering commands separately
@@ -669,3 +669,14 @@ and `codex_broker_turn_tombstones`. Investigate repeated failures against the
 original profile and storage. Never delete or replace a shared profile to
 repair one thread. Review [the cleanup scope](../integrations/host-integration.mdx#delete-a-thread)
 before promising deletion to users.
+
+## Qualifying one-shot execution
+
+Use a dedicated service owner in the strict map. Verify default-profile
+access and model support independently of chat settings. Budget one fresh
+child per active request within the shared pool limit. Allow the HTTP client
+and proxy enough time for queueing, startup, inference and cleanup. Keep
+response caching and body logging off. Test two distinct synthetic prompts,
+cancellation, unexpected tool requests and restart cleanup. Inspect the
+disposable data directory for sentinel text before moving public traffic.
+A no-model preflight alone cannot verify model behavior or provider retention.

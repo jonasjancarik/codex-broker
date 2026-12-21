@@ -233,8 +233,8 @@ class StateStoreTests(unittest.TestCase):
             state = StateStore(path)
             state.close()
             with sqlite3.connect(path) as connection:
-                self.assertEqual(connection.execute("pragma user_version").fetchone()[0], 6)
-                connection.execute("pragma user_version = 7")
+                self.assertEqual(connection.execute("pragma user_version").fetchone()[0], 7)
+                connection.execute("pragma user_version = 8")
             with self.assertRaisesRegex(RuntimeError, "incompatible"):
                 StateStore(path)
 
@@ -255,15 +255,28 @@ class StateStoreTests(unittest.TestCase):
                         state._conn.execute("alter table blocked_turn_keys drop column created_at")
                         if version == 3:
                             state._conn.execute("drop table blocked_turn_keys")
+                        state._conn.execute("drop table ephemeral_runs")
                         state._conn.execute("drop table deletions")
                         state._conn.execute(f"pragma user_version={version}")
                 with StateStore(path) as migrated:
                     found = migrated.get_turn("owner_hash", thread["thread_id"], turn["turn_id"])
                     self.assertEqual(found["input"], turn["input"])
                     self.assertEqual(found["interrupt_confirmed"], 0)
-                    self.assertEqual(migrated._conn.execute("pragma user_version").fetchone()[0], 6)
+                    self.assertEqual(migrated._conn.execute("pragma user_version").fetchone()[0], 7)
                     if version == 3:
                         self.assertEqual(found["dispatch_started"], 1)
+
+    def test_schema_six_preserves_deletion_receipts_and_adds_one_shot_records(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = config_for(Path(tmp)).state_db_path
+            with StateStore(path) as state, state._conn:
+                state._conn.execute("drop table ephemeral_runs")
+                state._conn.execute("pragma user_version=6")
+                state._conn.execute("""insert into deletions(deletion_id,owner_hash,thread_hash,status,created_at,
+                                     remaining_json) values('del','owner','hash','completed','now','[]')""")
+            with StateStore(path) as state:
+                self.assertEqual(state._conn.execute("select count(*) from ephemeral_runs").fetchone()[0], 0)
+                self.assertEqual(state._conn.execute("select deletion_id from deletions").fetchone()[0], "del")
 
     def test_previous_schema_is_rejected_without_migration(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_raw:

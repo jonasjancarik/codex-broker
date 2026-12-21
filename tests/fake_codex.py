@@ -484,9 +484,21 @@ def handle_app_server() -> int:
                 send({"id": request_id, "error": {"code": -32602, "message": mismatch}})
                 continue
             thread_id = f"thr_fake_{uuid.uuid4().hex}"
-            session = auth_home() / "synthetic-sessions" / thread_id
-            session.parent.mkdir(exist_ok=True)
-            session.write_text("synthetic session")
+            ephemeral = params.get("ephemeral") is True
+            if ephemeral:
+                if not (params.get("isolatedDynamicTools") and params.get("dynamicTools") == []
+                        and params.get("environments") == [] and params.get("approvalPolicy") == "never"
+                        and params.get("baseInstructions") and params.get("developerInstructions")
+                        and params.get("config", {}).get("web_search") == "disabled"
+                        and params.get("config", {}).get("features.image_generation") is False
+                        and params.get("config", {}).get("features.shell_tool") is False):
+                    send({"id": request_id, "error": {"message": "missing isolation controls"}})
+                    continue
+                (Path(os.environ["HOME"]) / "synthetic-log").write_text("private runtime data")
+            else:
+                session = auth_home() / "synthetic-sessions" / thread_id
+                session.parent.mkdir(exist_ok=True)
+                session.write_text("synthetic session")
             next_thread += 1
             thread_tools[thread_id] = {str(tool.get("name")) for tool in params.get("dynamicTools") or []}
             thread_raw_events[thread_id] = params.get("experimentalRawEvents") is True
@@ -495,7 +507,9 @@ def handle_app_server() -> int:
                 {
                     "id": request_id,
                     "result": {
-                        "thread": {"id": thread_id},
+                        "thread": {"id": thread_id, "ephemeral": ephemeral, "path": None, "environments": []},
+                        "isolatedDynamicTools": ephemeral and not os.getenv("FAKE_CODEX_IGNORE_ISOLATION"),
+                        "sandbox": {"type": "readOnly", "networkAccess": False},
                         "activePermissionProfile": (None if os.environ.get("FAKE_CODEX_OMIT_SECURITY_PROVENANCE") == "1" else (
                             {
                                 "id": permission_profile,

@@ -18,6 +18,7 @@ from .auth import AuthManager
 from .bundles import BundleError, BundleRegistry, ResolvedBundle
 from .config import BrokerConfig
 from .deletion import ThreadDeletion
+from .ephemeral import EphemeralRuns
 from .fair_executor import FairExecutor
 from .events import normalize_app_server_event, normalize_token_usage
 from .openai_protocol import TOOL_CALL_EVENT
@@ -487,6 +488,7 @@ class TurnScheduler:
         self._metrics_lock = threading.Lock()
         self.continuations = Continuations(self)
         self.deletions = ThreadDeletion(self)
+        self.ephemeral = EphemeralRuns(self)
         self._metrics = {
             "active_turns": 0,
             "queued_turns": 0,
@@ -553,6 +555,9 @@ class TurnScheduler:
         *,
         danger_full_access_authorized: bool = False,
     ) -> dict[str, Any]:
+        if any(isinstance(options, dict) and {"ephemeral", "retention"} & options.keys()
+               for options in (body, body.get("codexOptions"), body.get("runtime"))):
+            raise ValueError("Use the dedicated ephemeral endpoint for one-shot execution.")
         if "_openaiCompat" in body:
             raise ValueError("_openaiCompat is reserved for broker-internal use.")
         return self._start_turn(
@@ -926,6 +931,7 @@ class TurnScheduler:
         metrics.update(self.pool.metrics())
         metrics.update(self.state.lifecycle_counts())
         metrics.update(self.deletions.metrics())
+        metrics.update(self.ephemeral.metrics())
         metrics["secret_replacements_total"] = self.sanitizer.replacement_count
         audit_counts = self.state.count_audit_actions()
         metrics["auth_starts"] = (
@@ -993,6 +999,7 @@ class TurnScheduler:
             mode = "interrupt"
         self._shutdown_mode = mode
         self._shutdown.set()
+        self.ephemeral.shutdown()
         self.continuations.shutdown()
         json_log(
             self.config.json_logs,
@@ -1071,6 +1078,7 @@ class TurnScheduler:
         if limit:
             count = sum(int(gate.running) + len(gate.queue or ())
                         for (owner, _), gate in self._gates.items() if owner == owner_hash)
+            count += sum(owner == owner_hash for owner, _ in self.ephemeral.active)
             if count >= limit:
                 raise ConflictError("owner_capacity_exceeded")
 

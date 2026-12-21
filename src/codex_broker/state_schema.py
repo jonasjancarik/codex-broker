@@ -5,12 +5,12 @@ import sqlite3
 from .util import utc_now
 
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 
 def initialize_schema(connection: sqlite3.Connection) -> None:
     version = int(connection.execute("pragma user_version").fetchone()[0])
-    if version not in {0, 3, 4, 5, SCHEMA_VERSION}:
+    if version not in {0, 3, 4, 5, 6, SCHEMA_VERSION}:
         raise RuntimeError(
             f"State database schema version {version} is incompatible with this broker "
             f"(expected {SCHEMA_VERSION}); start with an empty data directory."
@@ -38,6 +38,15 @@ def initialize_schema(connection: sqlite3.Connection) -> None:
           created_at text not null,
           updated_at text not null,
           primary key (auth_principal_hash, profile)
+        );
+        create table if not exists ephemeral_runs (
+          owner_hash text not null,
+          key_hash text not null,
+          run_id text not null unique,
+          status text not null,
+          cleanup text not null,
+          updated_at text not null,
+          primary key(owner_hash, key_hash)
         );
         create table if not exists deletions (
           deletion_id text primary key,
@@ -215,7 +224,7 @@ def initialize_schema(connection: sqlite3.Connection) -> None:
         columns = {row[1] for row in connection.execute("pragma table_info(turns)")}
         if "interrupt_confirmed" not in columns:
             connection.execute("alter table turns add column interrupt_confirmed integer not null default 0")
-    if version != SCHEMA_VERSION:
+    if version < 6:
         for table, field, definition in (
             ("threads", "native_start_pending", "integer not null default 0"),
             ("threads", "external_write", "integer not null default 0"),

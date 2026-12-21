@@ -214,7 +214,7 @@ Example turn create:
 
 Use `idempotencyKey` with reject or queue mode. Replaying the same request under the same owner and thread returns the original turn. Changed requests conflict. A read-only lookup recovers a lost response. Cancel by key to prevent delayed submissions. Check `terminal`, `cancellationOutcome` and `finalReply` before settling a reservation. See [recovery semantics](fern/docs/pages/integrations/host-integration.mdx#recover-a-submission).
 
-For reviewed mounted bundles, check readiness and send the independently pinned `expectedBundleDigest`. See [digest coverage](fern/docs/pages/bundles/bundles-and-hosted-tools.mdx#check-and-pin-a-mounted-bundle). Before upgrading from 0.13.21, back up the stopped data directory. Startup migrates schemas 3–5 to 6 and older images cannot read the upgraded database.
+For reviewed mounted bundles, check readiness and send the independently pinned `expectedBundleDigest`. See [digest coverage](fern/docs/pages/bundles/bundles-and-hosted-tools.mdx#check-and-pin-a-mounted-bundle). Before upgrading from 0.13.21, back up the stopped data directory. Startup migrates schemas 3–6 to 7 and older images cannot read the upgraded database.
 
 Native turns forward ordered text and image input items to Codex. Inline images
 use a base64 data URL; a native `localImage` item may instead name a path that
@@ -325,6 +325,9 @@ Core endpoints:
 - `POST /v1/owners/{ownerId}/threads/{threadId}/turns`
 - `GET /v1/owners/{ownerId}/threads/{threadId}/turns/{turnId}`
 - `POST /v1/owners/{ownerId}/threads/{threadId}/turns/{turnId}/steer`
+- `POST /v1/owners/{ownerId}/ephemeral`
+- `POST /v1/owners/{ownerId}/ephemeral/lookup`
+- `POST /v1/owners/{ownerId}/ephemeral/cancel`
 - `GET /v1/owners/{ownerId}/bundles/{bundleId}/readiness`
 - `DELETE /v1/owners/{ownerId}/threads/{threadId}`
 - `GET /v1/owners/{ownerId}/deletions/{deletionId}`
@@ -392,6 +395,15 @@ Completed native turns expose exact Codex-reported token accounting under
 `Turn.usage`, including per-turn counts, cumulative thread counts, and the model
 context window. The same update is streamed as `turn.usage.updated`. Usage is
 `null` until Codex reports it and may remain unavailable when a turn ends early.
+
+## One-shot text and shared capacity
+
+Use [ephemeral execution](fern/docs/pages/integrations/host-integration.mdx#one-shot-text)
+for independent summaries. Each request gets a fresh restricted Codex process.
+Only the original successful response carries the answer. Status and cleanup
+receipts survive restarts. The service rotates runnable owners and supports
+[per-owner limits](fern/docs/pages/operations/configuration-reference.mdx#sharing-worker-capacity)
+across chat, compatible requests and one-shot work.
 
 ## Shared Auth Principals And Account Replacement
 

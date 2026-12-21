@@ -48,6 +48,10 @@ class OpenApiTests(unittest.TestCase):
             "/v1/chat/completions",
         ]:
             self.assertIn(path, paths)
+        for suffix in ("", "/lookup", "/cancel"):
+            responses = paths["/v1/owners/{ownerId}/ephemeral" + suffix]["post"]["responses"]
+            self.assertEqual(responses["200"]["content"]["application/json"]["schema"]["$ref"],
+                             "#/components/schemas/" + ("EphemeralReceipt" if suffix else "EphemeralResult"))
         receipt = "#/components/schemas/ThreadDeletion"
         delete = paths["/v1/owners/{ownerId}/threads/{threadId}"]["delete"]
         poll = paths["/v1/owners/{ownerId}/deletions/{deletionId}"]["get"]

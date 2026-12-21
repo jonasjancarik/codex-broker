@@ -335,3 +335,60 @@ records a limit of automatic cleanup. Keep the original receipt for support.
   endpoint. A full account operation would need a durable owner admission
   lock, inventory of all thread generations and independently verified receipts.
   Never log out a shared principal as part of removing one owner.
+
+## One-shot text
+
+For an independent text task, send an authenticated synchronous request
+under a dedicated, mapped service owner. Provision its default profile first.
+The host supplies the prompt, model and optional reasoning effort and
+verbosity. Use a unique random key per logical request. The JSON body limit
+is 1,000,000 bytes.
+
+```http
+POST /v1/owners/search-service/ephemeral
+Authorization: Bearer <internal-key>
+Content-Type: application/json
+
+{"idempotencyKey":"job-42","model":"gpt-6-luna","effort":"low","modelVerbosity":"low","input":"Summarize these supplied results..."}
+```
+
+```json
+{"runId":"run_example","status":"completed","cleanup":"completed","updatedAt":"2026-12-21T09:00:00Z","finalReply":"..."}
+```
+
+A 200 can describe failed work. Require completed status, completed cleanup
+and a nonempty answer before displaying a result. The response is delivered
+once. No SSE, replay, chat history or follow-up is available. If delivery
+fails, a duplicate submit returns 409 `ephemeral_key_used`. To inspect the
+result or stop work, POST `{"idempotencyKey":"job-42"}` to the same URL
+with `/lookup` or `/cancel` appended. These calls never return answer text.
+An unknown lookup returns 404. Cancellation before admission reserves the
+key against a delayed submit. A transport disconnect alone does not cancel.
+
+- `queued`, `running` and `stopping` are in progress. Poll independently of
+  the original request. A completed response can win a stop race.
+- `cancelled`, `timed_out`, `failed` and `abandoned` describe local outcomes.
+  A restart abandons unfinished work without replaying it. None establishes
+  provider billing or reversal of an already dispatched request.
+- `profile_changed` means queued work lost its original profile instance.
+  `isolation_unverified` means the runtime did not confirm the restrictions.
+  Broker withholds the prompt if verification fails.
+- Cleanup is `pending`, `completed` or `incomplete`. Incomplete cleanup
+  suppresses the answer. Startup and the one-minute service sweep retry
+  removal of the owned directory. Review pending and incomplete counts in
+  `codex_broker_ephemeral_pending` and `codex_broker_ephemeral_cleanup_incomplete`.
+- HTTP 400 rejects unknown fields, including bundles, tools, paths, memory,
+  steering, profiles or streaming. HTTP 409 also covers unavailable profiles
+  and admission limits. Never retry under a fresh key automatically.
+
+Each request uses a dedicated child with no MCP servers, fresh HOME,
+temporary files, CLI logs and SQLite state under a private run directory.
+Broker requires Codex to confirm an ephemeral thread without a rollout path,
+inherited instruction sources, environments or workspace roots, isolated
+tools, read-only permissions and no command network access. Web search,
+image generation, shell, delegation and memory are disabled. The original
+profile CODEX_HOME still supplies credentials and shared CLI installation
+files. Broker writes no prompt, reply, raw event or interaction to its
+database. Only the owner hash, key hash, run ID, outcome, cleanup state and
+timestamp persist. Receipts follow the tombstone window. Cleanup does not
+cover the inference provider, host logs, backups or physical disk remnants.

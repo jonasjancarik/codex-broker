@@ -24,8 +24,21 @@ class FairExecutor:
             if self.closed:
                 raise RuntimeError("Broker executor is closed.")
             self.pending.setdefault(owner, deque()).append((future, task))
+            future.add_done_callback(lambda f: self._discard(owner, f) if f.cancelled() else None)
             self._dispatch()
         return future
+
+    def _discard(self, owner, future):
+        # A cancelled one-shot must not leave the prompt captured in a
+        # waiting callable until the owner's next available worker.
+        with self.lock:
+            queue = self.pending.get(owner)
+            if queue:
+                remaining = deque(item for item in queue if item[0] is not future)
+                if remaining:
+                    self.pending[owner] = remaining
+                else:
+                    del self.pending[owner]
 
     def _dispatch(self) -> None:
         while not self.closed and self.active.total() < self.workers:

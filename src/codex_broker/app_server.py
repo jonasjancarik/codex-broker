@@ -124,6 +124,7 @@ class AppServerClient:
         mcp_servers: tuple[McpServerRef, ...] = (),
         codex_config_args: tuple[tuple[str, str], ...] = (),
         sanitizer: SecretSanitizer | None = None,
+        private_tmp: bool = False,
     ) -> None:
         self.config = config
         self.state = state
@@ -170,6 +171,8 @@ class AppServerClient:
         # _build_command(), which excludes these values and disables login
         # shells that could reintroduce them from profile files.
         env.update(mcp_process_env)
+        if private_tmp:
+            env.update({key: str(runtime_home) for key in ("TMPDIR", "TMP", "TEMP")})
         self._process = subprocess.Popen(
             command,
             cwd=str(codex_home),
@@ -208,7 +211,11 @@ class AppServerClient:
             pid=self._process.pid,
             poolKeyHash=pool_key_hash,
         )
-        self.initialize()
+        try:
+            self.initialize()
+        except BaseException:
+            self.close()
+            raise
 
     @property
     def closed(self) -> bool:
@@ -777,6 +784,7 @@ class AppServerPool:
         self._lock = threading.RLock()
         self._clients: dict[tuple[Any, ...], AppServerClient] = {}
         self._leases: dict[AppServerClient, int] = {}
+        self._isolated: set[AppServerClient] = set()
         self._creation_locks: dict[tuple[Any, ...], PoolCreationGate] = {}
         self._pending_creations = 0
         self._restart_count = 0
@@ -927,12 +935,20 @@ class AppServerPool:
             client.close()
         return True
 
+    def register_isolated(self, client: AppServerClient) -> None:
+        with self._lock:
+            if self._closed:
+                client.close()
+                raise AppServerError("App Server pool closed.")
+            self._isolated.add(client)
+
     def close_auth_principal(self, auth_principal_hash: str) -> None:
         self.close_profile(auth_principal_hash, None)
 
     def close_profile(self, auth_principal_hash: str, profile: str | None) -> None:
         with self._lock:
-            clients: list[AppServerClient] = []
+            clients = [client for client in self._isolated if client.auth_principal_hash == auth_principal_hash
+                       and (profile is None or client.profile == profile)]
             for key, client in list(self._clients.items()):
                 if key[0] == auth_principal_hash and (profile is None or key[1] == profile):
                     self._clients.pop(key, None)
@@ -943,6 +959,7 @@ class AppServerPool:
 
     def close_client(self, client: AppServerClient) -> None:
         with self._lock:
+            self._isolated.discard(client)
             for key, current in list(self._clients.items()):
                 if current is client:
                     self._clients.pop(key, None)
@@ -953,6 +970,7 @@ class AppServerPool:
     def metrics(self) -> dict[str, int]:
         with self._lock:
             active_children = sum(1 for client in self._clients.values() if not client.closed)
+            active_children += sum(not client.closed for client in self._isolated)
             restarts = self._restart_count
             pending_creations = self._pending_creations
         return {
@@ -967,7 +985,8 @@ class AppServerPool:
             self._sweeper_thread.join(timeout=1)
         with self._lock:
             self._closed = True
-            clients = list(self._clients.values())
+            clients = [*self._clients.values(), *self._isolated]
+            self._isolated.clear()
             self._clients.clear()
             self._leases.clear()
         for client in clients:
@@ -1025,6 +1044,17 @@ class AppServerPool:
                 evicted.append(client)
             self._pending_creations += 1
         return evicted
+
+    @contextmanager
+    def isolated_slot(self):
+        """Count a dedicated, never-reused child against the pool limit."""
+        stale = self._reserve_child_slot()
+        try:
+            for client in stale:
+                client.close()
+            yield
+        finally:
+            self._release_child_slot()
 
     def _release_child_slot(self) -> None:
         if self.config.max_pooled_app_servers == 0:

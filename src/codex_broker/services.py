@@ -158,6 +158,7 @@ def serve(config: BrokerConfig) -> None:
     def maintenance() -> None:
         while not shutdown_started.wait(60):
             try:
+                services.scheduler.ephemeral.maintain()
                 services.scheduler.deletions.maintain()
             except Exception:
                 json_log(True, "broker.retention.failed", message="Retention sweep failed. Retrying in one minute.")

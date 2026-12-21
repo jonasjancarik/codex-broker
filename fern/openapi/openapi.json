@@ -965,6 +965,105 @@
         ],
         "type": "object"
       },
+      "EphemeralReceipt": {
+        "properties": {
+          "cleanup": {
+            "enum": [
+              "pending",
+              "completed",
+              "incomplete"
+            ],
+            "type": "string"
+          },
+          "runId": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "queued",
+              "running",
+              "stopping",
+              "cancelled",
+              "completed",
+              "failed",
+              "isolation_unverified",
+              "profile_changed",
+              "timed_out",
+              "abandoned"
+            ],
+            "type": "string"
+          },
+          "updatedAt": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "runId",
+          "status",
+          "cleanup",
+          "updatedAt"
+        ],
+        "type": "object"
+      },
+      "EphemeralRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "effort": {
+            "enum": [
+              "none",
+              "minimal",
+              "low",
+              "medium",
+              "high",
+              "xhigh"
+            ],
+            "type": "string"
+          },
+          "idempotencyKey": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "input": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "model": {
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$",
+            "type": "string"
+          },
+          "modelVerbosity": {
+            "enum": [
+              "low",
+              "medium",
+              "high"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "idempotencyKey",
+          "model",
+          "input"
+        ],
+        "type": "object"
+      },
+      "EphemeralResult": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/EphemeralReceipt"
+          },
+          {
+            "properties": {
+              "finalReply": {
+                "description": "Original successful response only",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        ]
+      },
       "Error": {
         "properties": {
           "actualDigest": {
@@ -3489,6 +3588,222 @@
           }
         },
         "summary": "Read a thread deletion receipt"
+      }
+    },
+    "/v1/owners/{ownerId}/ephemeral": {
+      "post": {
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ownerId"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EphemeralRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EphemeralResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Owner or credential not permitted"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unknown run"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Used key, missing profile or capacity limit"
+          }
+        },
+        "summary": "Run a restricted text request once and return the answer synchronously"
+      }
+    },
+    "/v1/owners/{ownerId}/ephemeral/cancel": {
+      "post": {
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ownerId"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TurnKey"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EphemeralReceipt"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Owner or credential not permitted"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unknown run"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Used key, missing profile or capacity limit"
+          }
+        },
+        "summary": "Stop or prevent a one-shot request by key"
+      }
+    },
+    "/v1/owners/{ownerId}/ephemeral/lookup": {
+      "post": {
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ownerId"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TurnKey"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EphemeralReceipt"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Owner or credential not permitted"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unknown run"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Used key, missing profile or capacity limit"
+          }
+        },
+        "summary": "Read status and cleanup without replaying the answer"
       }
     },
     "/v1/owners/{ownerId}/threads": {

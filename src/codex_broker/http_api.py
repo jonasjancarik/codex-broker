@@ -157,6 +157,17 @@ class BrokerHandler(BaseHTTPRequestHandler):
             )
 
     def _owner_route(self, method: str, tail: list[str], owner_id: str, query: dict[str, list[str]]) -> None:
+        if method == "POST" and tail in (["ephemeral"], ["ephemeral", "lookup"], ["ephemeral", "cancel"]):
+            if not self.broker.config.internal_key:
+                raise AuthPrincipalPolicyError("Ephemeral execution requires an internal key.")
+            runs = self.broker.scheduler.ephemeral
+            body = self._read_json()
+            if len(tail) == 1:
+                result = runs.submit(owner_id, body)
+            else:
+                result = runs.lookup(owner_id, body, cancel=tail[1] == "cancel")
+            self._json(result)
+            return
         if method == "GET" and len(tail) == 3 and tail[0] == "bundles" and tail[2] == "readiness":
             self._json(self.broker.scheduler.bundle_readiness(owner_id, tail[1], query.get("configProfile", ["default"])[0]))
             return
@@ -488,6 +499,7 @@ class BrokerHandler(BaseHTTPRequestHandler):
         self._metric_status = status
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
+        self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -564,6 +576,27 @@ def openapi_document() -> dict[str, Any]:
             **account_api.openapi_paths(owner_param, ref, json_response, request_body),
             **auth_api.openapi_paths(owner_param, ref, json_response, request_body),
             **openai_api.openapi_paths(ref, json_response, request_body),
+            **{
+                "/v1/owners/{ownerId}/ephemeral" + suffix: {
+                    "post": {
+                        "summary": summary,
+                        "parameters": [owner_param],
+                        "requestBody": request_body(ref("TurnKey" if suffix else "EphemeralRequest")),
+                        "responses": {
+                            "200": json_response(ref("EphemeralReceipt" if suffix else "EphemeralResult")),
+                            "400": json_response(ref("Error"), "Invalid request"),
+                            "403": json_response(ref("Error"), "Owner or credential not permitted"),
+                            "404": json_response(ref("Error"), "Unknown run"),
+                            "409": json_response(ref("Error"), "Used key, missing profile or capacity limit"),
+                        },
+                    }
+                }
+                for suffix, summary in (
+                    ("", "Run a restricted text request once and return the answer synchronously"),
+                    ("/lookup", "Read status and cleanup without replaying the answer"),
+                    ("/cancel", "Stop or prevent a one-shot request by key"),
+                )
+            },
             "/v1/owners/{ownerId}/audit-logs": {
                 "get": {
                     "parameters": [
@@ -947,6 +980,32 @@ def openapi_document() -> dict[str, Any]:
                         "imageGeneration": {"type": "boolean"},
                     },
                 },
+                "EphemeralRequest": {
+                    "type": "object", "additionalProperties": False,
+                    "required": ["idempotencyKey", "model", "input"],
+                    "properties": {
+                        "idempotencyKey": {"type": "string", "minLength": 1},
+                        "input": {"type": "string", "minLength": 1},
+                        "model": {"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$"},
+                        "effort": {"type": "string", "enum": ["none", "minimal", "low", "medium", "high", "xhigh"]},
+                        "modelVerbosity": {"type": "string", "enum": ["low", "medium", "high"]},
+                    },
+                },
+                "EphemeralReceipt": {
+                    "type": "object",
+                    "required": ["runId", "status", "cleanup", "updatedAt"],
+                    "properties": {
+                        "runId": {"type": "string"},
+                        "status": {"type": "string", "enum": [
+                            "queued", "running", "stopping", "cancelled", "completed",
+                            "failed", "isolation_unverified", "profile_changed", "timed_out", "abandoned",
+                        ]},
+                        "cleanup": {"type": "string", "enum": ["pending", "completed", "incomplete"]},
+                        "updatedAt": {"type": "string", "format": "date-time"},
+                    },
+                },
+                "EphemeralResult": {"allOf": [ref("EphemeralReceipt"), {"type": "object",
+                    "properties": {"finalReply": {"type": "string", "description": "Original successful response only"}}}]},
                 "ThreadDeletion": {
                     "type": "object",
                     "required": ["deletionId", "status", "createdAt", "completedAt", "remainingData",

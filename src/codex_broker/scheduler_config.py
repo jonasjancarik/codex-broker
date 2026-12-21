@@ -279,7 +279,7 @@ def turn_params(
 
 
 # Built-in capabilities that act beyond the caller's functions. Codex 0.179.0 keys.
-_ISOLATED_TOOL_CONFIG: dict[str, Any] = {
+ISOLATED_TOOL_CONFIG: dict[str, Any] = {
     # Environment-free threads and turns already drop these; keep them off regardless.
     "features.shell_tool": False,
     "features.unified_exec": False,
@@ -317,7 +317,7 @@ def openai_tool_thread_params(
         # permission requests; turn/start repeats it. The config switches off the
         # same tools again plus hosted, delegation, and user-input tools.
         params["environments"] = []
-        params["config"] = dict(_ISOLATED_TOOL_CONFIG)
+        params["config"] = dict(ISOLATED_TOOL_CONFIG)
     return params
 
 

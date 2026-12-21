@@ -140,7 +140,7 @@ the profile home. The child process environment is otherwise scrubbed.
 | `CODEX_BROKER_OPENAI_TOOL_MAX_RETAINED_PER_OWNER` | `1` | Per-owner retention cap. At capacity, new handoffs use replay. Must be positive. |
 | `CODEX_BROKER_POOL_IDLE_TTL_SECONDS` | `900` | Idle app-server children older than this are closed. Set `0` to disable idle sweeping. |
 | `CODEX_BROKER_REQUEST_TIMEOUT_SECONDS` | `60` | Timeout for JSON-RPC request/response calls to an app-server child. |
-| `CODEX_BROKER_TURN_TIMEOUT_SECONDS` | `0` | Maximum wall time for a Codex turn. `0` disables broker-level turn timeout. |
+| `CODEX_BROKER_TURN_TIMEOUT_SECONDS` | `0` | Maximum wall time for a Codex turn. `0` disables the regular turn timeout. One-shot work uses a 120-second default when zero, including queue time. |
 | `CODEX_BROKER_HOST_RESPONSE_TIMEOUT_SECONDS` | `30` | Time an app-server approval, permission request, user-input prompt, or MCP elicitation waits for host resolution before fallback. |
 | `CODEX_BROKER_SANDBOX_PREFLIGHT` | `required` on Linux, otherwise `warn` | Runs a bounded no-model managed-sandbox canary once at startup. `required` aborts startup unless it is healthy, allowing a service manager to restart or alert on the failure; `warn` reports the result but permits work; `disabled` skips it. |
 | `CODEX_BROKER_SANDBOX_DENY_PATHS` | empty | Path-separator-delimited absolute control-plane paths to deny in every managed Codex permission profile, in addition to broker auth/state paths and `/run/secrets`. |
@@ -389,10 +389,9 @@ their routing record for explicit or scheduled deletion.
 
 A positive tombstone window starts when a preemptive cancellation is stored
 or when history pruning replaces an accepted key with a hash. Existing hashes
-start their clock at schema 6 migration. Once the hash expires, a sufficiently
+start their clock when first upgraded from a version before schema 6. Once the hash expires, a sufficiently
 late create on a surviving thread can execute again. Set the window longer
-than every retry, delayed delivery and recovery horizon. Permanent thread
-deletion receipts never expire under this setting.
+than every retry, delayed delivery and recovery horizon. One-shot receipts with completed cleanup also expire under this setting, measured from the status update. Permanent thread deletion receipts never expire under this setting.
 
 ## Sharing worker capacity
 

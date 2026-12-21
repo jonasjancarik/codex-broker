@@ -34,6 +34,8 @@ def optional_selector(body: dict[str, Any], key: str) -> str | None:
 
 
 def create_thread(scheduler: ThreadScheduler, owner_id: str, body: dict[str, Any]) -> dict[str, Any]:
+    if "retention" in body or "ephemeral" in body:
+        raise ValueError("Use the dedicated ephemeral endpoint for one-shot execution.")
     scope = scheduler.auth.resolve_scope(owner_id, optional_selector(body, "authPrincipalId"))
     profile = scheduler.auth.profile_key(optional_selector(body, "profile") or "default")
     if "productThreadId" in body:

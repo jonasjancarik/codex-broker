@@ -56,6 +56,7 @@ def render_managed_codex_config(config: BrokerConfig) -> str:
     """Return the deterministic, broker-owned Codex configuration."""
     denied_paths = {
         str(config.auth_root.resolve()),
+        str((config.data_dir / "ephemeral").resolve()),
         str(config.state_db_path.parent.resolve()),
         "/run/secrets",
         *(str(path.resolve()) for path in config.sandbox_deny_paths),
