@@ -214,8 +214,10 @@ class EphemeralRuns:
             with s._gates_lock:
                 self._stop(run, "timed_out")
         try:
-            return future.result()
-        except CancelledError:
+            # A child in a blocking RPC may still be shutting down. Return
+            # its durable receipt instead of waiting indefinitely for cleanup.
+            return future.result(timeout=1 if run.status in ("cancelled", "timed_out") else None)
+        except (CancelledError, TimeoutError):
             return self._receipt(key)
 
     def _finished(self, key, run, future):
@@ -237,7 +239,8 @@ class EphemeralRuns:
                 raise AppServerError("Unsafe temporary root.")
             path.mkdir(mode=0o700, parents=True)
             with s.pool.isolated_slot():
-                with s.auth.profile_guard(scope.auth_principal_hash, "default"):
+                with s.auth.profile_guard(scope.auth_principal_hash, "default",
+                                          deadline=run.deadline, stop=run.done):
                     if not run.remaining() or run.done.is_set():
                         raise AppServerError("Stopped.")
                     profile = self.state.get_profile(scope.auth_principal_hash, "default")

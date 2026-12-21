@@ -363,7 +363,9 @@ fails, a duplicate submit returns 409 `ephemeral_key_used`. To inspect the
 result or stop work, POST `{"idempotencyKey":"job-42"}` to the same URL
 with `/lookup` or `/cancel` appended. These calls never return answer text.
 An unknown lookup returns 404. Cancellation before admission reserves the
-key against a delayed submit. A transport disconnect alone does not cancel.
+key against a delayed submit. A transport disconnect alone does not cancel. A timeout or cancellation
+can return a pending cleanup receipt while the child shuts down. Poll lookup
+until cleanup settles. Waiting for the shared profile counts toward the deadline.
 
 - `queued`, `running` and `stopping` are in progress. Poll independently of
   the original request. A completed response can win a stop race.

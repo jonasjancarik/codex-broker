@@ -159,3 +159,30 @@ class EphemeralTests(LifecycleFixture, unittest.TestCase):
         self.assertEqual(result["status"], "failed")
         self.assertEqual(result["cleanup"], "completed")
         self.assertEqual(self.services.state._conn.execute("select count(*) from pending_interactions").fetchone()[0], 0)
+
+    def test_profile_contention_cannot_outlive_deadline_or_cancellation(self):
+        self.config = replace(self.config, turn_timeout_seconds=0.4)
+        self.restart()
+        runs = self.scheduler.ephemeral
+        auth = self.services.auth
+        principal = auth.resolve_scope("a").auth_principal_hash
+        entered = threading.Event()
+        guard = auth.profile_guard
+
+        def observe(*args, **kwargs):
+            entered.set()
+            return guard(*args, **kwargs)
+
+        with ThreadPoolExecutor(1) as executor, guard(principal), patch.object(auth, "profile_guard", observe), \
+                patch("codex_broker.ephemeral.OneShotClient") as start:
+            for status in ("timed_out", "cancelled"):
+                entered.clear()
+                key = {"idempotencyKey": status}
+                future = executor.submit(runs.submit, "a", self.body | key)
+                self.assertTrue(entered.wait(2))
+                if status == "cancelled":
+                    runs.lookup("a", key, cancel=True)
+                result = future.result(2)
+                self.assertEqual(result["status"], status)
+                self.assertEqual(result["cleanup"], "completed")
+            start.assert_not_called()

@@ -235,12 +235,26 @@ class AuthManager:
         return normalize_profile(profile)
 
     @contextmanager
-    def profile_guard(self, auth_principal_hash: str, profile: str = "default") -> Any:
+    def profile_guard(self, auth_principal_hash: str, profile: str = "default", *,
+                      deadline: float | None = None, stop: threading.Event | None = None) -> Any:
         key = (auth_principal_hash, self.profile_key(profile))
         with self._lock:
             lock = self._profile_locks.setdefault(key, threading.RLock())
-        with lock:
-            yield
+        if deadline is None:
+            with lock:
+                yield
+            return
+        while not (stop and stop.is_set()):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            if lock.acquire(timeout=min(remaining, 0.1)):
+                try:
+                    yield
+                finally:
+                    lock.release()
+                return
+        raise TimeoutError("Profile wait stopped.")
 
     def profile_home(self, auth_principal_hash: str, profile: str = "default") -> Path:
         profile_key = self.profile_key(profile)
