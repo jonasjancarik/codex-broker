@@ -396,6 +396,13 @@ Completed native turns expose exact Codex-reported token accounting under
 context window. The same update is streamed as `turn.usage.updated`. Usage is
 `null` until Codex reports it and may remain unavailable when a turn ends early.
 
+## Offline acceptance
+
+The [authenticated synthetic check](docs/synthetic-acceptance.md) runs the
+real pinned CLI and hosted adapter against a local provider fixture inside
+a network-disabled Docker container. It uses generated credentials and fresh
+temporary storage. Run it before release when changing runtime integration.
+
 ## One-shot text and shared capacity
 
 Use [ephemeral execution](fern/docs/pages/integrations/host-integration.mdx#one-shot-text)
