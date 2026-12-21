@@ -8,6 +8,7 @@ from dataclasses import replace
 from unittest.mock import patch
 
 from codex_broker.app_server import AppServerError
+from codex_broker.bundles import BundleRegistry
 from codex_broker.scheduler_errors import ConflictError
 from test_broker import wait_turn, wait_interaction
 from test_turn_lifecycle import LifecycleFixture
@@ -126,7 +127,15 @@ class DeletionTests(LifecycleFixture, unittest.TestCase):
         self.assertEqual(self.scheduler.metrics()["deletions_incomplete"], 1)
         self.assertTrue(artifact.exists())
         self.assertTrue(receipt["retryable"])
-        with patch("codex_broker.bundles.BundleRegistry.cleanup_overlay", side_effect=PermissionError()):
+        cleanup = BundleRegistry.cleanup_overlay
+
+        def fail_only_owned_artifact(registry, turn_id):
+            # Linux preflight must still clean up its own sandbox probes.
+            if registry.config.overlay_root / turn_id == artifact:
+                raise PermissionError()
+            return cleanup(registry, turn_id)
+
+        with patch.object(BundleRegistry, "cleanup_overlay", fail_only_owned_artifact):
             self.restart()
             self.assertTrue(artifact.exists())
             self.assertEqual(self.scheduler.deletions.get("a", receipt["deletionId"])["status"], "incomplete")
