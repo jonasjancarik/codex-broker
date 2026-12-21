@@ -872,6 +872,7 @@ class TurnScheduler:
                         break
                 self._finalize_interrupted(owner_hash, thread_id, turn_id, "Cancelled before dispatch.",
                                            reason="cancelled_before_dispatch")
+                self._cancel_waiting_head(owner_hash, thread_id, turn_id)
                 return self.get_turn(owner_id, thread_id, turn_id)
             active = gate.active_context
         if active and active.turn_id == turn_id:
@@ -1124,6 +1125,22 @@ class TurnScheduler:
             self._metric("queued_turns", -1)
             self.state.update_turn(owner_hash, thread_id, work.turn_id, status="starting")
             self._submit_work(work)
+
+    def _cancel_waiting_head(self, owner_hash: str, thread_id: str, turn_id: str | None = None) -> None:
+        # Called under _gates_lock. A thread head waiting for worker capacity
+        # is no longer in gate.pending(). Its done callback releases admission.
+        with self._workers_lock:
+            candidates = [(future, work) for future, work in self._future_work.items()
+                          if work.owner_hash == owner_hash and work.thread_id == thread_id
+                          and (turn_id is None or work.turn_id == turn_id)]
+        for future, work in candidates:
+            compat = work.body.get("_openaiCompat")
+            if isinstance(compat, OpenAICompatTurn) and compat.resume_context is not None:
+                # The worker must dispose the retained lease.
+                continue
+            if future.cancel():
+                self._advance_queue(owner_hash, thread_id)
+                return
 
     def _cancel_pending_futures(self, message: str) -> None:
         with self._workers_lock:

@@ -75,6 +75,8 @@ class ThreadDeletion:
                 gate.pending().clear()
                 scheduler._outstanding_turns -= count
                 scheduler._metric("queued_turns", -count)
+            with scheduler._gates_lock:
+                scheduler._cancel_waiting_head(owner, thread_id)
             if active:
                 if active.retained:
                     scheduler.continuations.cancel(owner, thread_id, active.turn_id)

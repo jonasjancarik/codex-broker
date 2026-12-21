@@ -60,3 +60,24 @@ class FairnessTests(LifecycleFixture, unittest.TestCase):
                 release.set()
                 self.scheduler._wait_for_workers(5)
             self.assertTrue(second.is_set())
+
+    def test_prevented_executor_heads_release_capacity_without_waiting_for_other_threads(self):
+        self.config = replace(self.config, max_active_turns=1, max_outstanding_turns_per_owner=2)
+        self.restart()
+        self.scheduler.create_thread("a", {"threadId": "two"})
+        release = Event()
+        blocker = self.scheduler._executor.submit("other", lambda: release.wait(5))
+        try:
+            self.scheduler.start_turn("a", "one", self.body)
+            self.scheduler.start_turn("a", "one", self.body | {"mode": "queue", "idempotencyKey": "next"})
+            self.scheduler.cancel_by_key("a", "one", self.key)
+            self.assertEqual(self.scheduler._outstanding_turns, 1)
+            self.assertEqual(self.scheduler.lookup_turn("a", "one", {"idempotencyKey": "next"})["status"], "starting")
+            self.scheduler.cancel_by_key("a", "one", {"idempotencyKey": "next"})
+            self.scheduler.start_turn("a", "one", self.body | {"idempotencyKey": "new"})
+            self.assertEqual(self.scheduler.deletions.delete("a", "one")["status"], "completed")
+            self.assertEqual(self.scheduler._outstanding_turns, 0)
+            self.assertFalse(self.scheduler._executor.pending)
+        finally:
+            release.set()
+            blocker.result(5)

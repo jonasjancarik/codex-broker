@@ -35,6 +35,9 @@ class FairExecutor:
             queue = self.pending.get(owner)
             if queue:
                 remaining = deque(item for item in queue if item[0] is not future)
+                if len(remaining) != len(queue):
+                    # Future.cancel alone does not wake concurrent.futures.wait.
+                    future.set_running_or_notify_cancel()
                 if remaining:
                     self.pending[owner] = remaining
                 else:
@@ -76,4 +79,5 @@ class FairExecutor:
         for queue in pending.values():
             for future, _ in queue:
                 future.cancel()
+                future.set_running_or_notify_cancel()
         self.pool.shutdown(wait=False)
