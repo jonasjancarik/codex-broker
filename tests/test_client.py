@@ -28,6 +28,19 @@ class FakeResponse:
 
 
 class CodexBrokerClientTests(unittest.TestCase):
+    def test_ephemeral_methods_never_put_keys_in_urls(self):
+        client = CodexBrokerClient("http://broker", "internal")
+        body = {"input": "text", "model": "test", "idempotencyKey": "a/b"}
+        with patch("urllib.request.urlopen", return_value=FakeResponse(b"{}")) as send:
+            client.run_ephemeral("a/b", body)
+            client.lookup_ephemeral("a/b", "a/b")
+            client.cancel_ephemeral("a/b", "a/b")
+        for call, suffix in zip(send.call_args_list, ("", "/lookup", "/cancel"), strict=True):
+            request = call.args[0]
+            self.assertEqual(request.get_method(), "POST")
+            self.assertEqual(request.full_url, "http://broker/v1/owners/a%2Fb/ephemeral" + suffix)
+            self.assertEqual(json.loads(request.data), {"idempotencyKey": "a/b"} if suffix else body)
+
     def test_deletion_and_receipt_use_encoded_owner_scope(self):
         client = CodexBrokerClient("http://broker", "internal")
         with patch("urllib.request.urlopen", return_value=FakeResponse(b'{"status":"pending"}')) as send:

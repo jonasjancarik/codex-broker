@@ -130,6 +130,26 @@ export interface TurnUsage {
   modelContextWindow: number;
 }
 
+export type EphemeralRequest = {
+  idempotencyKey: string;
+  input: string;
+  model: string;
+  effort?: "none" | "minimal" | "low" | "medium" | "high" | "xhigh";
+  modelVerbosity?: "low" | "medium" | "high";
+};
+
+export interface EphemeralReceipt {
+  runId: string;
+  status: "queued" | "running" | "stopping" | "completed" | "cancelled" | "timed_out" |
+    "profile_changed" | "isolation_unverified" | "failed" | "abandoned";
+  cleanup: "pending" | "completed" | "incomplete";
+  updatedAt: string;
+}
+
+export interface EphemeralResult extends EphemeralReceipt {
+  finalReply?: string;
+}
+
 export interface ThreadDeletion {
   deletionId: string;
   status: "pending" | "completed" | "incomplete";
@@ -336,6 +356,18 @@ export class CodexBrokerClient {
     return this.request("GET", `/v1/owners/${enc(ownerId)}/threads/${enc(threadId)}`);
   }
 
+  runEphemeral(ownerId: string, body: EphemeralRequest, signal?: AbortSignal): Promise<EphemeralResult> {
+    return this.request("POST", `/v1/owners/${enc(ownerId)}/ephemeral`, body, signal);
+  }
+
+  lookupEphemeral(ownerId: string, idempotencyKey: string): Promise<EphemeralReceipt> {
+    return this.request("POST", `/v1/owners/${enc(ownerId)}/ephemeral/lookup`, { idempotencyKey });
+  }
+
+  cancelEphemeral(ownerId: string, idempotencyKey: string): Promise<EphemeralReceipt> {
+    return this.request("POST", `/v1/owners/${enc(ownerId)}/ephemeral/cancel`, { idempotencyKey });
+  }
+
   deleteThread(ownerId: string, threadId: string): Promise<ThreadDeletion> {
     return this.request("DELETE", `/v1/owners/${enc(ownerId)}/threads/${enc(threadId)}`);
   }
@@ -407,6 +439,7 @@ export class CodexBrokerClient {
     method: string,
     path: string,
     body?: Record<string, unknown>,
+    signal?: AbortSignal,
   ): Promise<T> {
     const headers: Record<string, string> = { Accept: "application/json" };
     if (this.internalKey) headers.Authorization = `Bearer ${this.internalKey}`;
@@ -415,6 +448,7 @@ export class CodexBrokerClient {
     const response = await this.fetchImpl(`${this.baseUrl}${path}`, {
       method,
       headers,
+      signal,
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     const text = await response.text();

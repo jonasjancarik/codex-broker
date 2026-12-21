@@ -239,6 +239,17 @@ class CodexBrokerClient:
     def get_thread(self, owner_id: str, thread_id: str) -> dict[str, Any]:
         return self._request("GET", f"/v1/owners/{quote(owner_id)}/threads/{quote(thread_id)}")
 
+    def run_ephemeral(self, owner_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        return self._request("POST", f"/v1/owners/{quote(owner_id)}/ephemeral", body)
+
+    def lookup_ephemeral(self, owner_id: str, idempotency_key: str) -> dict[str, Any]:
+        return self._request("POST", f"/v1/owners/{quote(owner_id)}/ephemeral/lookup",
+                             {"idempotencyKey": idempotency_key})
+
+    def cancel_ephemeral(self, owner_id: str, idempotency_key: str) -> dict[str, Any]:
+        return self._request("POST", f"/v1/owners/{quote(owner_id)}/ephemeral/cancel",
+                             {"idempotencyKey": idempotency_key})
+
     def delete_thread(self, owner_id: str, thread_id: str) -> dict[str, Any]:
         return self._request("DELETE", f"/v1/owners/{quote(owner_id)}/threads/{quote(thread_id)}")
 

@@ -300,3 +300,21 @@ In Python call `client.delete_thread(owner_id, thread_id)` and
 `await client.getDeletion(ownerId, receipt.deletionId)`. Only a
 `completed` receipt verifies logical cleanup. Keep an incomplete receipt
 and review [the remaining categories](../integrations/host-integration.mdx#delete-a-thread).
+
+## One-shot requests
+
+```typescript
+const result = await client.runEphemeral(ownerId, {
+  idempotencyKey: jobId, input: prompt, model, effort: "low", modelVerbosity: "low"
+}, signal);
+if (result.status === "completed" && result.cleanup === "completed" && result.finalReply) {
+  return result.finalReply;
+}
+```
+
+An abort signal stops waiting on the HTTP response. Send
+`client.cancelEphemeral(ownerId, jobId)` independently to request a stop.
+Use `client.lookupEphemeral(ownerId, jobId)` to check cleanup. The Python
+methods are `run_ephemeral(owner_id, body)`, `cancel_ephemeral(owner_id, key)`
+and `lookup_ephemeral(owner_id, key)`. Set the Python client's timeout above
+the one-shot deadline plus cleanup time.
