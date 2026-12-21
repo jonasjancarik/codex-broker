@@ -318,8 +318,17 @@ class LifecycleTests(LifecycleFixture, unittest.TestCase):
                 try:
                     self.assertTrue(entered.wait(5))
                     self.assertEqual(self.scheduler.lookup_turn("a", "one", self.key)["cancellationOutcome"], "pending")
-                    self.scheduler.resolve_interaction("a", "one", turn["turnId"], interaction["interaction_id"],
-                                                       {"decision": "decline"})
+                    with self.assertRaises(ConflictError):
+                        self.scheduler.resolve_interaction("a", "one", turn["turnId"], interaction["interaction_id"],
+                                                           {"decision": "accept"})
+                    ctx = self.scheduler._active_context(self.owner, "one")
+                    with patch.object(ctx.client, "send") as send:
+                        ctx.client._handle_interaction_request("item/commandExecution/requestApproval", 123,
+                                                               {}, ctx, False)
+                        send.assert_called_once_with({"id": 123, "result": {"decision": "decline"}})
+                    # Release the pending request by safe fallback. The fake
+                    # runtime can still complete before interrupt delivery.
+                    ctx.client.cancel_turn_interactions(ctx)
                     final = wait_turn(self.services, "a", "one", turn["turnId"])
                     self.assertEqual(final["cancellationOutcome"], "completed")
                     self.assertEqual(final["finalReply"], "hello")

@@ -297,9 +297,9 @@ a completed deletion cannot undo previously delivered data or provider charges.
 | `completed` | Broker verified logical cleanup within the stated scope. Complete any independent host cleanup. |
 | `incomplete` | Do not report complete deletion. Inspect all remaining categories. |
 | `turn_overlays` | Check storage permissions and retry. Broker refuses unexpected symlinks. |
-| `native_session` | A busy sibling, missing or replaced profile, conflicting mapping or CLI failure prevented verification. Retry with the original profile. |
+| `native_session` | A busy sibling, full child pool, missing or replaced profile, conflicting mapping or CLI failure prevented verification. Retry with the original profile. |
 | `unidentified_native_session` | A native start was attempted without a recorded ID. Investigate separately. Broker cannot safely guess which session to delete. |
-| `host_workspace` | A turn allowed writes beyond the disposable overlay. Check host-owned files and artifacts separately. |
+| `host_workspace` | A turn or approved permission grant allowed writes beyond the disposable overlay. Check host-owned files and artifacts separately. |
 
 Pending and retryable incomplete jobs resume at startup and on the service's
 one-minute sweep. GET only reads status. A non-retryable incomplete receipt

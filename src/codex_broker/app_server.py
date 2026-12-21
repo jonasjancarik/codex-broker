@@ -626,11 +626,16 @@ class AppServerClient:
         ambiguous: bool,
     ) -> None:
         fallback = safe_response_for_method(method)
-        if not context:
+        if not context or ambiguous:
             self.send({"id": message_id, "result": fallback})
             return
         timeout = self._host_response_timeout(method, params)
-        interaction = self._create_pending_interaction(method, message_id, params, fallback, context, ambiguous, timeout)
+        self._ensure_pending_interaction_state()
+        with self._pending_interactions_lock:
+            interaction = self._create_pending_interaction(method, message_id, params, fallback, context, ambiguous, timeout)
+        if not interaction:
+            self.send({"id": message_id, "result": fallback})
+            return
         request_params = dict(params)
         request_params["interactionId"] = interaction.interaction_id
         if context and method in APPROVAL_REQUEST_METHODS:
@@ -667,7 +672,7 @@ class AppServerClient:
         context: TurnContext,
         ambiguous: bool,
         timeout: float,
-    ) -> PendingServerInteraction:
+    ) -> PendingServerInteraction | None:
         self._ensure_pending_interaction_state()
         state = getattr(self, "state", None)
         if state:
@@ -683,9 +688,10 @@ class AppServerClient:
                 codex_thread_id=context.codex_thread_id,
                 codex_turn_id=context.codex_turn_id,
                 timeout_seconds=timeout,
+                require_live=True,
             )
             if not row:
-                raise AppServerError("Interaction is no longer active.")
+                return None
             interaction_id = str(row["interaction_id"])
         else:
             interaction_id = random_id("int")
@@ -733,15 +739,19 @@ class AppServerClient:
             interaction = self._pending_interactions.get(interaction_id)
             if not interaction or interaction.event.is_set():
                 return None
+            state = getattr(self, "state", None)
+            row = None
+            if state:
+                # Commit the grant before waking the sender. Cancellation
+                # and deletion use the same durable turn guard.
+                row = state.complete_interaction(interaction.owner_hash, interaction_id, response=response, source=source)
+                if not row:
+                    return None
+                interaction.completed_in_state = True
             interaction.response = response
             interaction.source = source
             interaction.event.set()
-        state = getattr(self, "state", None)
-        if state:
-            row = state.complete_interaction(interaction.owner_hash, interaction_id, response=response, source=source)
-            interaction.completed_in_state = True
             return row
-        return None
 
     def cancel_turn_interactions(self, context: TurnContext) -> None:
         self._cancel_pending_interactions("turn_cancelled", context)

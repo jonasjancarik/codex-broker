@@ -1,11 +1,27 @@
 from __future__ import annotations
 
+import json
 import sqlite3
 
 from .util import utc_now
 
 
 SCHEMA_VERSION = 7
+
+
+def grants_workspace_write(method: str, response: dict) -> bool:
+    if method in {"applyPatchApproval", "item/fileChange/requestApproval"}:
+        return response.get("decision") in ("accept", "acceptForSession", "approved", "approved_for_session")
+    if method != "item/permissions/requestApproval":
+        return False
+    permissions = response.get("permissions")
+    filesystem = permissions.get("fileSystem") if isinstance(permissions, dict) else None
+    if not isinstance(filesystem, dict):
+        return False
+    entries = filesystem.get("entries") or []
+    return bool(filesystem.get("write")) or not isinstance(entries, list) or any(
+        isinstance(entry, dict) and entry.get("access") == "write" for entry in entries
+    )
 
 
 def initialize_schema(connection: sqlite3.Connection) -> None:
@@ -238,6 +254,16 @@ def initialize_schema(connection: sqlite3.Connection) -> None:
             and (json_extract(t.resolved_options_json,'$.sandbox')='danger-full-access'
               or ((t.cwd is not null or t.bundle_id is null)
                   and json_extract(t.resolved_options_json,'$.sandbox')='workspace-write')))""")
+    # Older builds recorded grants without marking the owning thread.
+    # Recover the evidence before age pruning can remove interactions.
+    for owner, thread_id, method, raw in connection.execute("""
+        select owner_hash, thread_id, method, response_json from pending_interactions
+        join threads using(owner_hash,thread_id) where external_write=0 and response_json is not null
+        and method in ('item/permissions/requestApproval','applyPatchApproval','item/fileChange/requestApproval')
+    """):
+        if grants_workspace_write(method, json.loads(raw)):
+            connection.execute("update threads set external_write=1 where owner_hash=? and thread_id=?",
+                               (owner, thread_id))
     connection.execute("create index if not exists blocked_key_age on blocked_turn_keys(created_at)")
     connection.execute("delete from audit_action_counts")
     connection.execute(

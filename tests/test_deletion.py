@@ -232,3 +232,36 @@ class DeletionTests(LifecycleFixture, unittest.TestCase):
             self.scheduler._wait_for_workers(5)
             self.scheduler.deletions.maintain()
             self.assertEqual(self.scheduler.deletions.get("a", receipt["deletionId"])["status"], "completed")
+
+    def test_write_permission_grants_survive_restart_and_require_host_cleanup(self):
+        state = self.services.state
+        with patch.object(self.scheduler, "_submit_work"):
+            turn = self.scheduler.start_turn("a", "one", self.body)
+        self.assertTrue(state.begin_dispatch(self.owner, "one", turn["turnId"]))
+        for scope, grant in (("turn", {"write": ["/synthetic"]}),
+                             ("session", {"entries": [{"access": "write", "path": "/synthetic"}]})):
+            with state._conn:
+                state._conn.execute("update threads set external_write=0")
+            pending = state.create_pending_interaction(self.owner, "one", turn["turnId"], kind="permissions",
+                method="item/permissions/requestApproval", request={}, fallback_response={}, product_correlation_id=None,
+                codex_thread_id=None, codex_turn_id=None, timeout_seconds=1)
+            state.complete_interaction(self.owner, pending["interaction_id"], source="host",
+                response={"permissions": {"fileSystem": grant}, "scope": scope})
+            self.assertTrue(state.get_thread(self.owner, "one")["external_write"])
+        with state._conn:
+            state._conn.execute("update threads set external_write=0")
+        self.restart()
+        result = self.scheduler.deletions.delete("a", "one")
+        self.assertEqual(result["remainingData"], ["host_workspace"])
+
+    def test_native_deletion_honors_child_capacity(self):
+        self.config = replace(self.config, max_pooled_app_servers=1)
+        self.restart()
+        self.complete()
+        pool = self.services.pool
+        with pool.isolated_slot(), patch("codex_broker.deletion.AppServerClient") as start:
+            result = self.scheduler.deletions.delete("a", "one")
+            start.assert_not_called()
+            self.assertTrue(result["retryable"])
+            self.assertEqual(result["remainingData"], ["native_session"])
+        self.assertEqual(self.scheduler.deletions.delete("a", "one")["status"], "completed")

@@ -589,6 +589,12 @@ class StateStore:
             ).fetchone()
         return self._event_from_row(row) if row else None
 
+    def _accepts_interactions(self, owner_hash: str, thread_id: str, turn_id: str) -> bool:
+        return self._conn.execute(
+            """select 1 from turns where owner_hash=? and thread_id=? and turn_id=?
+               and status='running' and cancel_requested=0""", (owner_hash, thread_id, turn_id)
+        ).fetchone() is not None
+
     def create_pending_interaction(
         self,
         owner_hash: str,
@@ -603,10 +609,13 @@ class StateStore:
         codex_thread_id: str | None,
         codex_turn_id: str | None,
         timeout_seconds: float | None,
+        require_live: bool = False,
     ) -> dict[str, Any]:
         now = utc_now()
         interaction_id = random_id("int")
         with self._lock, self._conn:
+            if require_live and not self._accepts_interactions(owner_hash, thread_id, turn_id):
+                return {}
             self._conn.execute(
                 """
                 insert into pending_interactions(
@@ -681,6 +690,14 @@ class StateStore:
     ) -> dict[str, Any] | None:
         now = utc_now()
         with self._lock, self._conn:
+            if source == "host":
+                interaction = self.get_interaction(owner_hash, interaction_id)
+                if (not interaction or interaction["status"] != "pending"
+                        or not self._accepts_interactions(owner_hash, interaction["thread_id"], interaction["turn_id"])):
+                    return None
+                if state_schema.grants_workspace_write(interaction["method"], response):
+                    self._conn.execute("update threads set external_write=1 where owner_hash=? and thread_id=?",
+                                       (owner_hash, interaction["thread_id"]))
             cursor = self._conn.execute(
                 """
                 update pending_interactions

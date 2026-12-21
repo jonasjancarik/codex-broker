@@ -176,27 +176,33 @@ class ThreadDeletion:
                 raise ConflictError("Native session is shared or busy.")
             # A fresh, tool-free client avoids stale loaded threads. Never
             # accept a caller-provided native ID, path or saved side chat.
-            client = AppServerClient(
-                scheduler.config, auth_principal_hash=principal, profile=profile,
-                codex_home=expected,
-                runtime_home=scheduler.auth.runtime_home(principal, profile),
-                config_profile="default", pool_key_hash="deletion", sanitizer=scheduler.sanitizer,
-            )
-            try:
+            with scheduler.pool.isolated_slot():
+                client = AppServerClient(
+                    scheduler.config, auth_principal_hash=principal, profile=profile,
+                    codex_home=expected,
+                    runtime_home=scheduler.auth.runtime_home(principal, profile),
+                    config_profile="default", pool_key_hash="deletion", sanitizer=scheduler.sanitizer,
+                )
+                scheduler.pool.register_isolated(client)
                 try:
-                    client.request("thread/delete", {"threadId": native})
-                except AppServerError as exc:
-                    if str(exc) != f"no rollout found for thread id {native}":
-                        raise
-                try:
-                    client.request("thread/read", {"threadId": native, "includeTurns": True})
-                except AppServerError as exc:
-                    if str(exc) in {f"thread not loaded: {native}", f"no rollout found for thread id {native}"}:
-                        return
-                    raise
-                raise ConflictError("Native thread is still readable.")
-            finally:
-                client.close()
+                    self._verify_deleted(client, native)
+                finally:
+                    scheduler.pool.close_client(client)
+
+    @staticmethod
+    def _verify_deleted(client: AppServerClient, native: str) -> None:
+        try:
+            client.request("thread/delete", {"threadId": native})
+        except AppServerError as exc:
+            if str(exc) != f"no rollout found for thread id {native}":
+                raise
+        try:
+            client.request("thread/read", {"threadId": native, "includeTurns": True})
+        except AppServerError as exc:
+            if str(exc) in {f"thread not loaded: {native}", f"no rollout found for thread id {native}"}:
+                return
+            raise
+        raise ConflictError("Native thread is still readable.")
 
     def metrics(self) -> dict[str, int]:
         with self.state._lock:
