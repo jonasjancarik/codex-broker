@@ -128,6 +128,8 @@ the profile home. The child process environment is otherwise scrubbed.
 
 | Variable | Default | Description |
 | --- | --- | --- |
+| `CODEX_BROKER_MAX_ACTIVE_TURNS_PER_OWNER` | `0` | Maximum workers per owner. Zero uses the global worker limit. |
+| `CODEX_BROKER_MAX_OUTSTANDING_TURNS_PER_OWNER` | `0` | Maximum admitted work per owner including queues. Zero uses only global limits. A full owner gets 409 `owner_capacity_exceeded` before acceptance. |
 | `CODEX_BROKER_MAX_ACTIVE_TURNS` | `0` | Global active-turn cap. `0` uses the broker's bounded 32-worker default; same-thread serialization still applies. The shipped Compose configuration sets `8`. |
 | `CODEX_BROKER_MAX_QUEUED_TURNS` | `1000` | Maximum turns waiting behind active turns. Further queue requests fail closed. |
 | `CODEX_BROKER_MAX_POOLED_APP_SERVERS` | `0` | Maximum live or starting App Server children. `0` preserves the unlimited compatibility behavior. At capacity, the least-recently-used idle child is closed; if every child is active, creation fails with explicit backpressure. The shipped Compose configuration sets `8`; small hosts can lower it. |
@@ -391,3 +393,14 @@ start their clock at schema 6 migration. Once the hash expires, a sufficiently
 late create on a surviving thread can execute again. Set the window longer
 than every retry, delayed delivery and recovery horizon. Permanent thread
 deletion receipts never expire under this setting.
+
+## Sharing worker capacity
+
+Broker rotates runnable owners as workers become free. It keeps FIFO order
+within each owner's ready queue and serializes turns on a thread. It never
+preempts a running turn. Owners sharing a principal have separate limits.
+Retries of accepted keys still work at capacity. For example, with eight
+workers, limit each owner to two active and eight outstanding requests to
+leave room for peers. Size the global queue too. Round robin cannot admit
+new work to a full queue. These limits govern dispatch, not provider quotas,
+retained tool leases, CPU, cost or token usage.

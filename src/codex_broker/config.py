@@ -223,6 +223,8 @@ class BrokerConfig:
     client_title: str = "Codex Broker"
     client_version: str = __version__
     max_queued_turns: int = 1000
+    max_active_turns_per_owner: int = 0
+    max_outstanding_turns_per_owner: int = 0
     hosted_tool_max_response_bytes: int = 1_048_576
     history_retention_seconds: int = 90 * 24 * 60 * 60
     max_events_per_turn: int = 10_000
@@ -248,6 +250,8 @@ class BrokerConfig:
             raise ValueError("Strict owner mapping requires an internal key.")
         if not self.codex_command:
             raise ValueError("Codex command must not be empty.")
+        if self.max_active_turns_per_owner < 0 or self.max_outstanding_turns_per_owner < 0:
+            raise ValueError("Per-owner turn limits must be zero or greater.")
         if self.max_active_turns < 0:
             raise ValueError("CODEX_BROKER_MAX_ACTIVE_TURNS must be zero or greater.")
         if self.max_pooled_app_servers < 0:
@@ -340,6 +344,8 @@ class BrokerConfig:
             owner_hash_secret=_owner_hash_secret(data_dir),
             allowed_workspace_roots=_paths(os.environ.get("CODEX_BROKER_ALLOWED_WORKSPACE_ROOTS"), str(Path.cwd())),
             allowed_bundle_roots=_paths(os.environ.get("CODEX_BROKER_ALLOWED_BUNDLE_ROOTS"), str(Path.cwd())),
+            max_active_turns_per_owner=_int_env("CODEX_BROKER_MAX_ACTIVE_TURNS_PER_OWNER", 0),
+            max_outstanding_turns_per_owner=_int_env("CODEX_BROKER_MAX_OUTSTANDING_TURNS_PER_OWNER", 0),
             max_active_turns=_int_env("CODEX_BROKER_MAX_ACTIVE_TURNS", 0),
             pool_idle_ttl_seconds=_int_env("CODEX_BROKER_POOL_IDLE_TTL_SECONDS", 900),
             max_pooled_app_servers=_int_env("CODEX_BROKER_MAX_POOLED_APP_SERVERS", 0),

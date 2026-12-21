@@ -7,7 +7,7 @@ import threading
 import re
 import time
 from collections import deque
-from concurrent.futures import Future, ThreadPoolExecutor, wait
+from concurrent.futures import Future, wait
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -18,6 +18,7 @@ from .auth import AuthManager
 from .bundles import BundleError, BundleRegistry, ResolvedBundle
 from .config import BrokerConfig
 from .deletion import ThreadDeletion
+from .fair_executor import FairExecutor
 from .events import normalize_app_server_event, normalize_token_usage
 from .openai_protocol import TOOL_CALL_EVENT
 from .runtime_errors import (
@@ -479,7 +480,7 @@ class TurnScheduler:
         worker_limit = config.max_active_turns if config.max_active_turns > 0 else min(32, config.max_queued_turns)
         self._worker_limit = worker_limit
         self._outstanding_turns = 0
-        self._executor = ThreadPoolExecutor(max_workers=worker_limit, thread_name_prefix="codex-turn")
+        self._executor = FairExecutor(worker_limit, config.max_active_turns_per_owner)
         self._workers: set[Future[None]] = set()
         self._future_work: dict[Future[None], QueuedTurn] = {}
         self._workers_lock = threading.RLock()
@@ -733,8 +734,7 @@ class TurnScheduler:
             queued_count = sum(len(item.pending()) for item in self._gates.values())
             if busy and queued_count >= self.config.max_queued_turns:
                 raise ConflictError("Turn queue is full.")
-            if self._outstanding_turns >= self._worker_limit + self.config.max_queued_turns:
-                raise ConflictError("Turn queue is full.")
+            self._check_capacity(owner_hash)
             turn = self.state.create_turn(
                 owner_hash,
                 thread_id,
@@ -1012,7 +1012,7 @@ class TurnScheduler:
             self._cancel_queued_turns("Broker shutdown drain timed out.")
             self._interrupt_active_contexts("Broker shutdown drain timed out.")
             self._wait_for_workers(min(timeout_seconds, 5))
-        self._executor.shutdown(wait=False, cancel_futures=True)
+        self._executor.shutdown()
         self.continuations.expire(include_claimed=True)
         json_log(
             self.config.json_logs,
@@ -1048,18 +1048,34 @@ class TurnScheduler:
             return [gate.active_context for gate in self._gates.values() if gate.active_context is not None]
 
     def _wait_for_workers(self, timeout_seconds: float) -> None:
-        with self._workers_lock:
-            workers = set(self._workers)
-        if workers:
-            wait(workers, timeout=max(timeout_seconds, 0))
+        deadline = time.monotonic() + timeout_seconds
+        while time.monotonic() < deadline:
+            with self._workers_lock:
+                workers = set(self._workers)
+            if not workers:
+                return
+            wait(workers, timeout=max(deadline - time.monotonic(), 0))
 
     def _worker_count(self) -> int:
         with self._workers_lock:
             self._workers = {worker for worker in self._workers if not worker.done()}
             return len(self._workers)
 
+    def _check_capacity(self, owner_hash: str) -> None:
+        # Caller holds _gates_lock. Replays bypass admission.
+        if self._shutdown.is_set():
+            raise ConflictError("Broker is shutting down.")
+        if self._outstanding_turns >= self._worker_limit + self.config.max_queued_turns:
+            raise ConflictError("Turn queue is full.")
+        limit = self.config.max_outstanding_turns_per_owner
+        if limit:
+            count = sum(int(gate.running) + len(gate.queue or ())
+                        for (owner, _), gate in self._gates.items() if owner == owner_hash)
+            if count >= limit:
+                raise ConflictError("owner_capacity_exceeded")
+
     def _submit_work(self, work: QueuedTurn) -> None:
-        future = self._executor.submit(self._execute_work, work)
+        future = self._executor.submit(work.owner_hash, lambda: self._execute_work(work))
         with self._workers_lock:
             self._workers.add(future)
             self._future_work[future] = work
