@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 import time
@@ -15,6 +16,28 @@ from test_broker import config_for, wait_turn
 
 
 class BundleRegistryTests(unittest.TestCase):
+    def test_read_only_hint_is_explicit_and_limited_to_reviewed_mounts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = replace(config_for(Path(tmp)), enable_inline_bundles=True)
+            services = BrokerServices.build(config)
+            self.addCleanup(services.state.close)
+            self.addCleanup(services.pool.close_all)
+            self.addCleanup(services.scheduler.shutdown)
+            path = config.allowed_bundle_roots[0] / "research.json"
+            tool = {"name": "lookup", "annotations": {"readOnlyHint": True},
+                    "policy": {"approval": "never"}, "http": {"url": "http://localhost/tool"}}
+            with self.assertRaisesRegex(BundleError, "mounted"):
+                services.bundles.accept_inline({"id": "inline", "tools": [tool]})
+            for bad in ({"annotations": {"readOnlyHint": "true"}}, {"policy": {"approval": "always"}},
+                        {"policy": {"approval": "on-request"}}):
+                path.write_text(json.dumps({"id": "research", "tools": [tool | bad]}))
+                self.assertFalse(services.scheduler.bundle_readiness("a", "research")["ready"])
+            path.write_text(json.dumps({"id": "research", "tools": [tool]}))
+            bundle = services.bundles.resolve("research")
+            overlay = services.bundles.materialize(bundle, "test")
+            self.assertTrue(json.loads((overlay / "tool-adapters.json").read_text())["tools"][0]["readOnlyHint"])
+            self.assertTrue(services.bundles.mcp_servers_for_bundle(bundle, overlay)[0].required)
+
     def test_skill_file_symlink_cannot_escape_an_allowed_bundle_root(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_raw:
             tmp = Path(tmp_raw)

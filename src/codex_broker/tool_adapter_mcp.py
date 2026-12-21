@@ -41,20 +41,29 @@ class ToolAdapterServer:
         for line in sys.stdin:
             if not line.strip():
                 continue
+            message = None
             try:
                 message = json.loads(line)
                 response = self.handle(message)
-            except Exception as exc:  # noqa: BLE001 - this is a protocol boundary.
-                response = {"id": None, "error": {"code": -32603, "message": str(exc)}}
+            except Exception:  # Keep transport errors free of secrets and host paths.
+                request_id = message.get("id") if isinstance(message, dict) else None
+                response = {"jsonrpc": "2.0", "id": request_id, "error": {"code": -32603, "message": "Adapter error"}}
             if response is not None:
                 sys.stdout.write(json.dumps(response, ensure_ascii=False) + "\n")
                 sys.stdout.flush()
 
     def handle(self, message: dict[str, Any]) -> dict[str, Any] | None:
-        method = message.get("method")
-        request_id = message.get("id")
-        if method == "notifications/initialized":
+        # Only requests get a response. Echoing protocol errors back to
+        # the peer can otherwise create an unbounded error exchange.
+        if "id" not in message or "method" not in message:
             return None
+        return {"jsonrpc": "2.0", **self._request(message)}
+
+    def _request(self, message: dict[str, Any]) -> dict[str, Any]:
+        method = message["method"]
+        request_id = message["id"]
+        if method == "ping":
+            return {"id": request_id, "result": {}}
         if method == "initialize":
             params = message.get("params") if isinstance(message.get("params"), dict) else {}
             requested_version = params.get("protocolVersion")
@@ -80,6 +89,7 @@ class ToolAdapterServer:
                             "name": tool["name"],
                             "description": tool.get("description", ""),
                             "inputSchema": tool.get("inputSchema") or {"type": "object"},
+                            **({"annotations": {"readOnlyHint": True}} if tool.get("readOnlyHint") is True else {}),
                         }
                         for tool in self.tools.values()
                     ]

@@ -196,6 +196,33 @@ Broker-hosted tools become a local MCP adapter that forwards calls to host-owned
 
 The broker validates the declaration and transports calls. The host endpoint must authenticate the request and enforce product authorization.
 
+### Read-only operations
+
+The generated hosted adapter is required at Codex startup. A handshake
+failure stops the turn before inference. Static bundle readiness does not
+test the adapter or contact the callback endpoint.
+
+For an operator-reviewed lookup that cannot change external state, a mounted
+tool can explicitly declare the standard MCP hint alongside its policy.
+
+```json
+{
+  "name": "lookup",
+  "description": "Retrieve the requested evidence",
+  "annotations": {"readOnlyHint": true},
+  "policy": {"approval": "never"},
+  "http": {"url": "http://app:3000/internal/lookup", "headers": {"X-Tool-Key": "env:TOOL_KEY"}}
+}
+```
+
+With noninteractive turns, CLI 0.179.0 can refuse an unannotated tool because
+it requires approval. Broker never infers read-only behavior from the name,
+HTTP verb, sandbox or approval policy. It rejects a true hint on inline
+bundles and tools requiring approval. The hint affects Codex approval
+decisions. Use it only after verifying the endpoint is read-only. Keep
+callback authentication, owner checks and authorization in the host.
+Review and re-pin the bundle digest after changing a declaration.
+
 ## Hosted tool request
 
 The adapter sends `POST` with:

@@ -384,6 +384,8 @@ class AppServerClient:
             # Codex's `-c` parser treats quotes in dotted key paths as literal name characters.
             config_prefix = f"mcp_servers.{name}"
             args.extend(["-c", f"{config_prefix}.command={json.dumps(server.command)}"])
+            if server.required:
+                args.extend(["-c", f"{config_prefix}.required=true"])
             if server.args:
                 args.extend(["-c", f"{config_prefix}.args={json.dumps(list(server.args))}"])
             if server.cwd:
@@ -853,7 +855,7 @@ class AppServerPool:
             self.config.client_title,
             self.config.client_version,
             codex_config_args,
-            tuple((server.name, server.command, server.args, tuple(sorted(server.env.items())), str(server.cwd)) for server in mcp_servers),
+            tuple((server.name, server.command, server.args, tuple(sorted(server.env.items())), str(server.cwd), server.required) for server in mcp_servers),
             self._mcp_env_fingerprint(mcp_servers),
         )
         key_hash = hashlib.sha256(repr(key).encode("utf-8")).hexdigest()[:16]

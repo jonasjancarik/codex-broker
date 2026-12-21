@@ -289,6 +289,7 @@ class McpServerRef:
     args: tuple[str, ...]
     env: dict[str, str]
     cwd: Path | None = None
+    required: bool = False
 
 
 @dataclass(frozen=True)
@@ -303,6 +304,7 @@ class HostedToolRef:
     context: dict[str, Any]
     network_policy: dict[str, Any]
     approval_policy: str
+    read_only_hint: bool
     scope: str
 
 
@@ -492,6 +494,7 @@ class BundleRegistry:
                             "context": tool.context,
                             "networkPolicy": tool.network_policy,
                             "approvalPolicy": tool.approval_policy,
+                            "readOnlyHint": tool.read_only_hint,
                             "scope": tool.scope,
                         }
                         for tool in bundle.hosted_tools
@@ -529,6 +532,7 @@ class BundleRegistry:
                     command=sys.executable,
                     args=("-m", "codex_broker.tool_adapter_mcp", str(config_path)),
                     env=secret_env,
+                    required=True,
                     cwd=None,
                 )
             )
@@ -634,7 +638,7 @@ class BundleRegistry:
                 raise BundleError(f"Prompt file not found: {prompt_path}")
             prompts.append(PromptRef(name=name or prompt_path.stem, path=prompt_path))
         mcp_servers = tuple(self._parse_mcp_server(entry) for entry in self._array(payload, "mcpServers"))
-        hosted_tools = tuple(self._parse_hosted_tool(entry) for entry in self._array(payload, "tools"))
+        hosted_tools = tuple(self._parse_hosted_tool(entry, source) for entry in self._array(payload, "tools"))
         for skill in skills:
             if skill.name in {".", ".."} or skill.path.name != "SKILL.md":
                 raise BundleError("Invalid skill name or entry point.")
@@ -713,7 +717,7 @@ class BundleRegistry:
             parsed[name] = text
         return parsed
 
-    def _parse_hosted_tool(self, entry: Any) -> HostedToolRef:
+    def _parse_hosted_tool(self, entry: Any, source: str) -> HostedToolRef:
         if not isinstance(entry, dict):
             raise BundleError("Tool entries must be objects.")
         tool_type = str(entry.get("type", entry.get("adapter", "broker-hosted")))
@@ -741,6 +745,12 @@ class BundleRegistry:
         approval_policy = str(policy.get("approval", entry.get("approval", entry.get("approvalPolicy", "never"))))
         if approval_policy not in {"never", "on-request", "always"}:
             raise BundleError(f"Unsupported hosted tool approval policy: {approval_policy}")
+        annotations = entry.get("annotations", {})
+        if not isinstance(annotations, dict) or not isinstance(annotations.get("readOnlyHint", False), bool):
+            raise BundleError("Hosted tool annotations.readOnlyHint must be boolean.")
+        read_only_hint = annotations.get("readOnlyHint", False)
+        if read_only_hint and (source != "mount" or approval_policy != "never"):
+            raise BundleError("Read-only hints require a mounted tool without interactive approval.")
         scope = str(policy.get("scope", entry.get("scope", "owner")))
         if scope not in {"owner", "profile"}:
             raise BundleError(f"Unsupported hosted tool scope: {scope}")
@@ -758,6 +768,7 @@ class BundleRegistry:
             context=dict(context),
             network_policy=network_policy,
             approval_policy=approval_policy,
+            read_only_hint=read_only_hint,
             scope=scope,
             max_response_bytes=self._positive_int(
                 http.get("maxResponseBytes", entry.get("maxResponseBytes", self.config.hosted_tool_max_response_bytes)),
@@ -910,6 +921,8 @@ class BundleRegistry:
             table_name = server.name.replace('"', "")
             lines.append(f'[mcp_servers."{table_name}"]')
             lines.append(f"command = {json.dumps(server.command)}")
+            if server.required:
+                lines.append("required = true")
             if server.args:
                 lines.append(f"args = {json.dumps(list(server.args))}")
             if server.cwd:

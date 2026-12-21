@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import json
 import os
 import tempfile
@@ -14,6 +15,30 @@ from codex_broker.tool_adapter_mcp import ToolAdapterServer
 
 
 class ToolAdapterTests(unittest.TestCase):
+    def test_stdio_discovery_falls_back_to_initialize_without_error_loop(self):
+        requests = [
+            {"id": 0, "method": "server/discover"},
+            {"id": 0, "error": {"code": -32601, "message": "unknown"}},
+            {"id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}},
+            {"method": "notifications/initialized"},
+            {"id": 2, "method": "tools/list"},
+            {"id": "ping", "method": "ping"},
+        ]
+        lines = "".join(json.dumps({"jsonrpc": "2.0", **msg}) + "\n" for msg in requests)
+        output = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp, patch("sys.stdin", io.StringIO(lines)), patch("sys.stdout", output):
+            path = Path(tmp) / "adapter.json"
+            path.write_text(json.dumps({"tools": [{"name": "lookup", "readOnlyHint": True}, {"name": "other"}]}))
+            ToolAdapterServer(path).run()
+        frames = [json.loads(line) for line in output.getvalue().splitlines()]
+        self.assertEqual([frame["id"] for frame in frames], [0, 1, 2, "ping"])
+        self.assertTrue(all(frame["jsonrpc"] == "2.0" for frame in frames))
+        self.assertEqual(frames[0]["error"]["code"], -32601)
+        self.assertEqual(frames[1]["result"]["protocolVersion"], "2025-11-25")
+        tools = frames[2]["result"]["tools"]
+        self.assertEqual(tools[0]["annotations"], {"readOnlyHint": True})
+        self.assertNotIn("annotations", tools[1])
+
     def test_broker_hosted_adapter_negotiates_supported_mcp_versions(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_raw:
             path = Path(tmp_raw) / "adapter.json"
