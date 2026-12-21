@@ -362,3 +362,70 @@ On process shutdown, the server stops accepting work and calls scheduler shutdow
 - `CODEX_BROKER_SHUTDOWN_MODE=drain` rejects new turns, waits up to `CODEX_BROKER_SHUTDOWN_DRAIN_TIMEOUT_SECONDS`, then interrupts leftovers.
 
 After scheduler shutdown, the pool closes all app-server children and the state store is closed.
+
+## Provisioning and revoking shared accounts
+
+{/* read_when: expanding a shared-principal deployment, changing mapping policy, or adding operator writes */}
+
+### Current operating model
+
+For a small, stable pilot use the strict owner map. Assign each product user
+an immutable opaque owner ID. A service workload can use a separate mapped
+owner. The host still authenticates users and restricts callbacks. Keep the
+operator key read-only. The principal assertion on native requests cannot
+override the configured mapping.
+
+The map is loaded once. Editing the JSON or removing a name in a mounted
+file has no effect on a running process. To revoke access now, deny new work
+and callbacks in the product, cancel and reconcile outstanding work, close
+the user's streams and handle deletion under the original binding. Drain
+other work before restarting with the updated strict map. Verify both native
+and compatibility routes deny the removed owner and a sibling can still run.
+Never log out the shared account to revoke one user.
+
+A changed principal or profile instance prevents resuming old threads.
+Existing history reads are owner-scoped. Reusing an owner ID for another
+person could expose earlier records. Allocate a new owner ID instead.
+Removing a mapping is separate from deletion.
+
+### When live changes are justified
+
+Use live provisioning when account changes must take effect faster than a
+controlled restart or signups cannot wait for deployment configuration.
+The current map is simple to audit and recover. Its shared-account count
+scans all mappings per resolution. A precomputed reverse index could address
+that cost independently. Hot-reloading a file alone leaves queued work,
+connected streams, cached responses and outstanding tool approvals under
+the old policy.
+
+### Proposed design for a future operator service
+
+This design is not enabled. It requires a separate write credential and
+operator identity. The existing status key, host key and compatible keys
+must never authorize mapping changes.
+
+1. Store a durable owner hash, approved principal reference, generation,
+   state and revision in SQLite. Provision only from an operator-maintained
+   principal inventory. Accept an expected revision and idempotent change ID
+   for each write. Reject stale revisions. Audit actor, action, hashed scope,
+   revision, time and outcome without credentials or conversation data.
+2. Select a single policy source per deployment. Import a strict static map
+   in a dry run, compare owner counts and existing thread bindings, then
+   switch under a drain. Enforce denial on missing records or policy
+   failures. Never fall back to an implicit personal account.
+3. Bind every admission, receipt, continuation and thread to a generation.
+   Check it in the dispatch transaction and again before answering tools,
+   returning stored data or forwarding another stream frame. Remapping
+   starts a new generation. Keep old data available only to a separately
+   authorized cleanup and reconciliation path.
+4. Commit revocation and increment the revision before acknowledging it.
+   Reject new work, drop queued submissions, deny pending approvals, cancel
+   that owner's active turns and one-shot children, expire retained tools
+   and end their streams. Leave sibling leases and credentials untouched.
+   Persist a cleanup job and expose unresolved upstream outcomes across
+   restarts. A revocation receipt must distinguish denied access from finished
+   interruption and from deletion.
+5. Before enabling writes, exercise concurrent remap versus dispatch, stale
+   callbacks, stream reconnects, old-key replay, revocation during startup,
+   process failure and sibling continuity. Require evidence that a replacement
+   owner cannot recover any prior-generation content through either API.
