@@ -186,3 +186,30 @@ class EphemeralTests(LifecycleFixture, unittest.TestCase):
                 self.assertEqual(result["status"], status)
                 self.assertEqual(result["cleanup"], "completed")
             start.assert_not_called()
+
+    def test_drain_shutdown_allows_an_admitted_one_shot_to_finish(self):
+        started, release, waiting = threading.Event(), threading.Event(), threading.Event()
+        invoke = self.scheduler.ephemeral._invoke
+        wait = self.scheduler._wait_for_workers
+
+        def blocked(*args):
+            started.set()
+            self.assertTrue(release.wait(5))
+            return invoke(*args)
+
+        def observe(timeout):
+            waiting.set()
+            wait(timeout)
+
+        with patch.object(self.scheduler.ephemeral, "_invoke", blocked), patch.object(
+            self.scheduler, "_wait_for_workers", observe
+        ), ThreadPoolExecutor(2) as executor:
+            result = executor.submit(self.scheduler.ephemeral.submit, "a", self.body)
+            try:
+                self.assertTrue(started.wait(3))
+                shutdown = executor.submit(self.scheduler.shutdown, "drain", 5)
+                self.assertTrue(waiting.wait(3))
+            finally:
+                release.set()
+            shutdown.result(5)
+            self.assertEqual(result.result(5)["status"], "completed")

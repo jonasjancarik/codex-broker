@@ -388,3 +388,33 @@ class LifecycleTests(LifecycleFixture, unittest.TestCase):
                 self.assertFalse(self.scheduler.bundle_readiness("a", "policy")["ready"])
                 with self.assertRaisesRegex(ConflictError, "bundle_unavailable"):
                     self.scheduler.start_turn("a", "one", self.body | {"bundleId": "policy"})
+
+    def test_interrupt_shutdown_during_checkout_prevents_late_dispatch(self):
+        from concurrent.futures import ThreadPoolExecutor
+        entered, release, scanned = threading.Event(), threading.Event(), threading.Event()
+        checkout = self.services.pool.checkout
+        interrupt = self.scheduler._interrupt_active_contexts
+
+        def hold(**kwargs):
+            entered.set()
+            self.assertTrue(release.wait(5))
+            return checkout(**kwargs)
+
+        def scan(message):
+            interrupt(message)
+            scanned.set()
+
+        with patch.object(self.services.pool, "checkout", hold), patch.object(
+            self.scheduler, "_interrupt_active_contexts", scan
+        ), ThreadPoolExecutor(1) as executor:
+            turn = self.scheduler.start_turn("a", "one", self.body)
+            try:
+                self.assertTrue(entered.wait(3))
+                shutdown = executor.submit(self.scheduler.shutdown, "interrupt", 5)
+                self.assertTrue(scanned.wait(3))
+            finally:
+                release.set()
+            shutdown.result(5)
+        result = self.scheduler.get_turn("a", "one", turn["turnId"])
+        self.assertEqual(result["status"], "interrupted")
+        self.assertIsNone(result["startedAt"])

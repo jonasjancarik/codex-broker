@@ -359,7 +359,7 @@ or tool authorization.
 On process shutdown, the server stops accepting work and calls scheduler shutdown:
 
 - `CODEX_BROKER_SHUTDOWN_MODE=interrupt` interrupts active turns and finalizes them as interrupted.
-- `CODEX_BROKER_SHUTDOWN_MODE=drain` rejects new turns, waits up to `CODEX_BROKER_SHUTDOWN_DRAIN_TIMEOUT_SECONDS`, then interrupts leftovers.
+- `CODEX_BROKER_SHUTDOWN_MODE=drain` rejects new work, lets admitted chat and one-shot requests finish for up to `CODEX_BROKER_SHUTDOWN_DRAIN_TIMEOUT_SECONDS`, then interrupts leftovers.
 
 After scheduler shutdown, the pool closes all app-server children and the state store is closed.
 

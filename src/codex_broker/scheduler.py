@@ -1008,9 +1008,11 @@ class TurnScheduler:
     def shutdown(self, mode: str = "interrupt", timeout_seconds: float = 30) -> None:
         if mode not in {"interrupt", "drain"}:
             mode = "interrupt"
-        self._shutdown_mode = mode
-        self._shutdown.set()
-        self.ephemeral.shutdown()
+        with self._gates_lock:
+            self._shutdown_mode = mode
+            self._shutdown.set()
+        if mode == "interrupt":
+            self.ephemeral.shutdown()
         self.continuations.shutdown()
         json_log(
             self.config.json_logs,
@@ -1025,7 +1027,9 @@ class TurnScheduler:
             self._interrupt_active_contexts("Broker shutting down.")
         self._wait_for_workers(timeout_seconds)
         if mode == "drain" and self._worker_count() > 0:
-            self._shutdown_mode = "interrupt"
+            with self._gates_lock:
+                self._shutdown_mode = "interrupt"
+            self.ephemeral.shutdown()
             self._cancel_pending_futures("Broker shutdown drain timed out.")
             self._cancel_queued_turns("Broker shutdown drain timed out.")
             self._interrupt_active_contexts("Broker shutdown drain timed out.")
@@ -1045,10 +1049,8 @@ class TurnScheduler:
             if context.completed_event.is_set():
                 continue
             context.internal_stop = True
-            if context.client and context.codex_thread_id:
-                params: dict[str, Any] = {"threadId": context.codex_thread_id}
-                if context.codex_turn_id:
-                    params["turnId"] = context.codex_turn_id
+            if context.client and context.codex_thread_id and context.codex_turn_id:
+                params = {"threadId": context.codex_thread_id, "turnId": context.codex_turn_id}
                 try:
                     context.client.request("turn/interrupt", params, timeout=5)
                 except AppServerError:
@@ -1435,6 +1437,11 @@ class TurnScheduler:
             context.auth_profile_instance = str(turn["auth_profile_instance_id"])
             context.auth_profile_fingerprint = (self.state.get_profile(auth_principal_hash, profile) or {}).get("auth_fingerprint")
             with self._gates_lock:
+                # A worker may have been in checkout when shutdown scanned
+                # active contexts. Publish or stop under the same gate.
+                if self._shutdown.is_set() and self._shutdown_mode == "interrupt":
+                    self._finalize_interrupted(owner_hash, thread_id, turn_id, "Broker shutting down.")
+                    return
                 gate.active_context = context
             if self.state.get_turn(owner_hash, thread_id, turn_id)["cancel_requested"]:
                 return
