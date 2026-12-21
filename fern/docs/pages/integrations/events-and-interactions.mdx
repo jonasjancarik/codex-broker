@@ -166,6 +166,10 @@ Once cancellation or deletion is recorded, Broker declines new interactions
 and rejects late host decisions. Previously authorized filesystem writes may
 still require cleanup. A deletion receipt flags these as `host_workspace`.
 
+An idle native event stream ends when the thread is deleted or the state
+store closes during restart. Reconnect with the last saved cursor after
+restart. A closed stream alone does not establish a terminal outcome.
+
 ## Recover the final answer
 
 GET by turn ID and POST by key return `finalReply`. On successful completion

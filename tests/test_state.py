@@ -13,6 +13,13 @@ from test_broker import config_for
 
 
 class StateStoreTests(unittest.TestCase):
+    def test_idle_stream_exits_when_service_closes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = StateStore(config_for(Path(tmp)).state_db_path)
+            self.assertEqual(state.stream_batch("a", "thread", after=0, turn_id=None), [])
+            state.close()
+            self.assertIsNone(state.stream_batch("a", "thread", after=0, turn_id=None))
+
     def test_state_files_and_parent_directory_are_private(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_raw:
             path = config_for(Path(tmp_raw)).state_db_path

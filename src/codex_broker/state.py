@@ -67,6 +67,7 @@ class StateStore:
                 return
             self._conn.close()
             self._closed = True
+            self._events_condition.notify_all()
 
     def ping(self) -> bool:
         with self._lock:
@@ -531,7 +532,17 @@ class StateStore:
 
     def wait_for_events(self, timeout_seconds: float) -> None:
         with self._events_condition:
-            self._events_condition.wait(timeout=max(timeout_seconds, 0))
+            if not self._closed:
+                self._events_condition.wait(timeout=max(timeout_seconds, 0))
+
+    def stream_batch(self, owner_hash: str, thread_id: str, *, after: int,
+                     turn_id: str | None) -> list[dict[str, Any]] | None:
+        # The HTTP worker can outlive the service during restart. Check the
+        # stream fence and fetch its batch under the same lock as close().
+        with self._lock:
+            if self._closed or self.deletion_for_thread(owner_hash, thread_id):
+                return None
+            return self.list_events(owner_hash, thread_id, after=after, turn_id=turn_id, limit=100)
 
     def finalize_turn(
         self,

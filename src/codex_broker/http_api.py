@@ -337,10 +337,15 @@ class BrokerHandler(BaseHTTPRequestHandler):
         self.end_headers()
         last_heartbeat = time.monotonic()
         while True:
-            if self.broker.state.deletion_for_thread(owner_hash, thread_id):
+            events = self.broker.state.stream_batch(owner_hash, thread_id, after=after, turn_id=turn_id)
+            if events is None:
                 self.close_connection = True
+                try:
+                    self.wfile.write(b"0\r\n\r\n")
+                    self.wfile.flush()
+                except OSError:
+                    self.broker.scheduler.note_event_stream_disconnect()
                 return
-            events = self.broker.state.list_events(owner_hash, thread_id, after=after, turn_id=turn_id, limit=100)
             for event in events:
                 after = int(event["id"])
                 public_event_type, public_event_payload = public_broker_event(
