@@ -342,6 +342,8 @@ class LifecycleTests(LifecycleFixture, unittest.TestCase):
             ctx.handle_notification("item/completed", {"item": {"type": "agentMessage", "id": "test",
                                     "text": text, "phase": phase}}, ambiguous=ambiguous)
         ctx.handle_notification("turn/completed", {"turn": {"status": "completed"}}, ambiguous=False)
+        ctx.handle_notification("item/completed", {"item": {"type": "agentMessage", "id": "late",
+                                    "text": "must not replace the committed answer"}}, ambiguous=False)
         self.scheduler._persist_context_terminal(ctx)
         self.assertEqual(self.scheduler.lookup_turn("a", "one", self.key)["finalReply"], REDACTED)
         self.assertEqual(self.services.state._conn.execute("select final_reply from turns").fetchone()[0], REDACTED)

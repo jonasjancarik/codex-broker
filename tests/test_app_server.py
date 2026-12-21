@@ -827,6 +827,10 @@ class AppServerRoutingTests(unittest.TestCase):
         for method in ("turn/started", "turn/completed", "turn/interrupted", "item/completed"):
             for wrong in ("previous", "other"):
                 client._handle_notification(method, {"threadId": "one", "turnId": wrong})
+        client._handle_notification("turn/completed", {"threadId": "one", "turnId": "current",
+                                                        "turn": {"id": "previous"}})
+        client._handle_notification("item/completed", {"threadId": "one", "thread_id": "two",
+                                                        "turnId": "current"})
         self.assertEqual(first.notifications + second.notifications, [])
         self.assertEqual(first.codex_turn_id, "current")
         client._handle_notification("turn/completed", {"threadId": "one", "turn": {"id": "current"}})

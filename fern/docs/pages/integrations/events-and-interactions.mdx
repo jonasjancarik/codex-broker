@@ -63,7 +63,7 @@ tool, or save answer text based on it. Broker matches early registration to
 the native start response by ID. An explicit turn ID must match its registered
 turn, including the thread ID when supplied. A late notification for an older
 turn cannot complete a newer turn on the same thread. A terminal notification
-without a native turn ID is ignored.
+without a native turn ID is ignored. Broker drops conflicting ID aliases and unattributed answer deltas. Compatible responses exclude ambiguous output during streaming, reconstruction and history replay. Terminal state freezes the final answer.
 
 Resume with `after=<last committed event ID>` and the same `turnId`. IDs
 increase across the database, so gaps are normal. Persist each cursor with

@@ -454,7 +454,7 @@ def compatibility_metadata(turn: dict[str, Any], expected_protocol: str | None =
 def raw_output_items(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
     for event in events:
-        if event.get("event_type") != "compat.response.output_item":
+        if event.get("ambiguous") or event.get("event_type") != "compat.response.output_item":
             continue
         payload = event.get("payload")
         item = payload.get("item") if isinstance(payload, dict) else None
@@ -467,7 +467,7 @@ def normalized_output_items(events: list[dict[str, Any]]) -> list[dict[str, Any]
     """Reconstruct output when Codex omits rawResponseItem/completed."""
     output: list[dict[str, Any]] = []
     for event in events:
-        if event.get("event_type") != "message.completed":
+        if event.get("ambiguous") or event.get("event_type") != "message.completed":
             continue
         payload = event.get("payload")
         item = payload.get("item") if isinstance(payload, dict) else None
@@ -544,7 +544,7 @@ def output_text(events: list[dict[str, Any]]) -> str:
 def tool_calls(events: list[dict[str, Any]]) -> list[dict[str, str]]:
     calls: list[dict[str, str]] = []
     for event in events:
-        if event.get("event_type") != TOOL_CALL_EVENT:
+        if event.get("ambiguous") or event.get("event_type") != TOOL_CALL_EVENT:
             continue
         payload = event.get("payload")
         if not isinstance(payload, dict):
@@ -577,7 +577,7 @@ def response_function_call(call: dict[str, str]) -> dict[str, Any]:
 def response_usage(events: list[dict[str, Any]], *, required: bool) -> dict[str, Any] | None:
     last: dict[str, Any] | None = None
     for event in events:
-        if event.get("event_type") != "compat.response.usage":
+        if event.get("ambiguous") or event.get("event_type") != "compat.response.usage":
             continue
         payload = event.get("payload")
         token_usage = payload.get("tokenUsage") if isinstance(payload, dict) else None

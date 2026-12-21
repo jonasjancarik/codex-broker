@@ -466,6 +466,8 @@ def _stream_response(handler: Any, binding: OpenAICompatBinding, public_turn: di
         events = handler.broker.state.list_events(owner_hash, thread_id, after=after, turn_id=turn_id, limit=100)
         for event in events:
             after = int(event["id"])
+            if event.get("ambiguous"):
+                continue
             if event["event_type"] == "message.delta":
                 payload = event.get("payload") or {}
                 item_id = str(payload.get("itemId") or "msg_1")
@@ -645,6 +647,8 @@ def _stream_chat(
         events = handler.broker.state.list_events(owner_hash, thread_id, after=after, turn_id=turn_id, limit=100)
         for event in events:
             after = int(event["id"])
+            if event.get("ambiguous"):
+                continue
             if event["event_type"] == "message.delta":
                 payload = event.get("payload") or {}
                 if not chunk({"content": str(payload.get("delta") or "")}):

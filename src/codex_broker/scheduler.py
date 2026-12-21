@@ -178,10 +178,20 @@ class BrokerTurnContext:
             self.state.update_turn(self.owner_hash, self.thread_id, self.turn_id, codex_turn_id=codex_turn_id)
 
     def handle_notification(self, method: str, params: dict[str, Any], *, ambiguous: bool) -> None:
+        with self._lock:
+            self._handle_notification_locked(method, params, ambiguous=ambiguous)
+
+    def _handle_notification_locked(self, method: str, params: dict[str, Any], *, ambiguous: bool) -> None:
         if method in {"turn/completed", "turn/interrupted"}:
             if ambiguous:
                 return
             self.codex_turn_done.set()
+        if self.completed_event.is_set() and not self.tool_stop:
+            return
+        # Do not let an unattributed prefix enter a later, attributed
+        # sanitizer flush for an item with the same ID.
+        if ambiguous and method in {"item/agentMessage/delta", "rawResponseItem/completed", "rawResponse/completed"}:
+            return
         if method == "rawResponseItem/completed" and params.get("turnId") != self.codex_turn_id:
             # Raw items also echo injected history; only this turn's model output counts.
             return

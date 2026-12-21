@@ -215,6 +215,21 @@ class OpenAICompatApiTests(unittest.TestCase):
         self.assertEqual(items["data"][0]["role"], "user")
         self.assertEqual(items["data"][0]["content"][0]["text"], "Hello")
 
+    def test_deleting_predecessor_cannot_be_used_directly_or_indirectly(self):
+        body = {"model": "gpt-compatible", "input": "synthetic"}
+        first = self._request("POST", "/v1/responses", body)
+        second = self._request("POST", "/v1/responses", body | {"previous_response_id": first["id"]})
+        owner = self.services.auth.hash_owner(OWNER)
+        turn = self.services.state.find_turn_by_turn_id(owner, turn_id_from_response(first["id"]))
+        from unittest.mock import patch
+        with patch.object(self.services.scheduler.deletions, "finish"):
+            self.services.scheduler.deletions.delete(OWNER, turn["thread_id"])
+            self.assertTrue(self.services.state.get_turn(owner, turn["thread_id"], turn["turn_id"]))
+            for previous in (first, second):
+                with self.assertRaises(urllib.error.HTTPError) as error:
+                    self._request("POST", "/v1/responses", body | {"previous_response_id": previous["id"]})
+                self.assertEqual(error.exception.code, 404)
+
     def test_previous_response_reconstructs_history_before_turn(self) -> None:
         os.environ["FAKE_CODEX_REQUIRE_INJECT_BEFORE_TURN"] = "1"
         try:
@@ -1341,6 +1356,12 @@ class OpenAICompatApiTests(unittest.TestCase):
 
 
 class OpenAIProtocolTests(unittest.TestCase):
+    def test_ambiguous_messages_cannot_become_compatible_output(self):
+        from codex_broker.openai_protocol import output_text
+        item = {"type": "agentMessage", "text": "unattributed"}
+        events = [{"event_type": "message.completed", "ambiguous": True, "payload": {"item": item}}]
+        self.assertEqual(output_text(events), "")
+
     def test_failure_messages_exclude_credentials_and_account_identifiers(self) -> None:
         turn = {
             "error": "Selected model is at capacity. Bearer secret-token sk-secret-key "

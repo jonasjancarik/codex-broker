@@ -89,6 +89,18 @@ class TurnContext(Protocol):
     def fail(self, message: str) -> None: ...
 
 
+def conflicting_ids(params: dict[str, Any]) -> bool:
+    for kind in ("thread", "turn"):
+        nested = params.get(kind)
+        ids = (params.get(kind + "Id"), params.get(kind + "_id"),
+               nested.get("id") if isinstance(nested, dict) else None)
+        if any(value is not None and (not isinstance(value, str) or not value) for value in ids):
+            return True
+        if len({value for value in ids if value is not None}) > 1:
+            return True
+    return False
+
+
 def notification_thread_id(params: dict[str, Any]) -> str | None:
     for key in ("threadId", "thread_id"):
         if isinstance(params.get(key), str):
@@ -509,7 +521,10 @@ class AppServerClient:
                 result = message.get("result")
                 if waiter.starting_turn and isinstance(result, dict):
                     turn_id = notification_turn_id(result)
-                    if turn_id:
+                    if (not turn_id or conflicting_ids(result)
+                            or notification_thread_id(result) not in (None, waiter.starting_turn.codex_thread_id)):
+                        waiter.error = AppServerError("Invalid native turn identity.")
+                    else:
                         self.register_turn_for_context(waiter.starting_turn, turn_id)
                 waiter.response = message
                 waiter.event.set()
@@ -529,6 +544,8 @@ class AppServerClient:
             self._handle_notification(method, params)
 
     def _context_for_params(self, params: dict[str, Any]) -> tuple[TurnContext | None, bool]:
+        if conflicting_ids(params):
+            return None, True
         turn_id = notification_turn_id(params)
         thread_id = notification_thread_id(params)
         with self._contexts_lock:
@@ -545,6 +562,8 @@ class AppServerClient:
         return None, True
 
     def _handle_notification(self, method: str, params: dict[str, Any]) -> None:
+        if conflicting_ids(params):
+            return
         turn_id = notification_turn_id(params)
         thread_id = notification_thread_id(params)
         with self._contexts_lock:
