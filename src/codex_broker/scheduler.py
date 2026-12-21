@@ -1312,13 +1312,18 @@ class TurnScheduler:
                 configProfile=turn.get("config_profile"),
                 productCorrelationId=turn.get("product_correlation_id"),
             )
+            config_profile_config = self._config_profile_config(str(turn["config_profile"]))
             try:
                 bundle = self.bundles.resolve(turn.get("bundle_id")) if turn.get("bundle_id") else None
                 if bundle:
                     self.bundles.validate_environment(bundle)
+                    if "expectedBundleDigest" in body:
+                        for path in bundle.allowed_paths:
+                            self._validate_config_profile_cwd(path, config_profile_config)
+                            if not path.exists():
+                                raise BundleError("Path unavailable.")
             except (ValueError, TypeError, OSError, RuntimeError, OverflowError) as exc:
                 raise BundleError("bundle_unavailable") from exc
-            config_profile_config = self._config_profile_config(str(turn["config_profile"]))
             materialized_overlay = (
                 self.bundles.materialize_with_provenance(
                     bundle,

@@ -275,6 +275,9 @@ Check `ready` before using the digest. A missing or malformed manifest,
 disallowed URL, unavailable resource, profile restriction, missing environment
 value or incompatible sandbox policy yields false. The manifest check includes
 tool policy and reference resolution. Later checks can remain unchecked.
+Explicit approval and scope values must be valid even when empty. MCP arguments
+must be an array of strings and environment entries must be string pairs.
+A configured MCP working directory must exist at validation and execution.
 This operation reads the mount without creating a thread, recording a bundle,
 starting Codex or calling a tool. Check /readyz, authentication, model access
 and external connectivity separately.

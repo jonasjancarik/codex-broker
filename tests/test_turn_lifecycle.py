@@ -374,3 +374,17 @@ class LifecycleTests(LifecycleFixture, unittest.TestCase):
         self.assertFalse(self.services.auth.resolve_scope("b").shared_auth_principal)
         for path in ("models", "responses/missing", "responses/missing/input_items"):
             request(path, method="GET", status=403, compat=True)
+
+    def test_readiness_rejects_malformed_policy_and_mcp_settings(self):
+        manifest = self.root / "bundles" / "policy.json"
+        tool = {"name": "lookup", "http": {"url": "http://localhost/evidence"}}
+        server = {"name": "host", "command": "python"}
+        cases = [{"tools": [tool | {"policy": {"approval": value}}]} for value in (False, 0, "", [], None)]
+        cases += [{"mcpServers": [server | fields]} for fields in (
+            {"args": "abc"}, {"env": ["bad"]}, {"cwd": str(self.root / "workspace" / "missing")})]
+        for case in cases:
+            with self.subTest(case=case):
+                manifest.write_text(json.dumps({"id": "policy"} | case))
+                self.assertFalse(self.scheduler.bundle_readiness("a", "policy")["ready"])
+                with self.assertRaisesRegex(ConflictError, "bundle_unavailable"):
+                    self.scheduler.start_turn("a", "one", self.body | {"bundleId": "policy"})

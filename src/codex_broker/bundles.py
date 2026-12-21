@@ -677,12 +677,22 @@ class BundleRegistry:
         if not name or not command:
             raise BundleError("MCP server name and command are required.")
         self._validate_command(command)
-        args = tuple(str(arg) for arg in entry.get("args") or [])
-        env = self._parse_mcp_env(entry.get("env") if isinstance(entry.get("env"), dict) else {})
+        arguments = entry.get("args", [])
+        environment = entry.get("env", {})
+        if not isinstance(arguments, list) or not all(isinstance(arg, str) for arg in arguments):
+            raise BundleError("MCP args must be an array of strings.")
+        if not isinstance(environment, dict) or not all(isinstance(v, str) for v in environment.values()):
+            raise BundleError("MCP env must be an object with string values.")
+        args = tuple(arguments)
+        env = self._parse_mcp_env(environment)
         cwd_value = entry.get("cwd")
-        cwd = Path(str(cwd_value)).expanduser().resolve() if cwd_value else None
+        if cwd_value is not None and (not isinstance(cwd_value, str) or not cwd_value.strip()):
+            raise BundleError("Invalid MCP working directory.")
+        cwd = Path(cwd_value).expanduser().resolve() if cwd_value else None
         if cwd and not any(is_relative_to(cwd, root) for root in (*self.config.allowed_bundle_roots, *self.config.allowed_workspace_roots)):
             raise BundleError(f"MCP cwd is outside allowed roots: {cwd}")
+        if cwd and not cwd.is_dir():
+            raise BundleError("MCP working directory is unavailable.")
         return McpServerRef(name=name, command=command, args=args, env=env, cwd=cwd)
 
     def _parse_mcp_env(self, env: dict[str, Any]) -> dict[str, str]:
@@ -706,7 +716,7 @@ class BundleRegistry:
     def _parse_hosted_tool(self, entry: Any) -> HostedToolRef:
         if not isinstance(entry, dict):
             raise BundleError("Tool entries must be objects.")
-        tool_type = str(entry.get("type") or entry.get("adapter") or "broker-hosted")
+        tool_type = str(entry.get("type", entry.get("adapter", "broker-hosted")))
         if tool_type not in {"broker-hosted", "host-http"}:
             raise BundleError(f"Unsupported tool adapter type: {tool_type}")
         name = str(entry.get("name") or "").strip()
@@ -728,10 +738,10 @@ class BundleRegistry:
         context = entry.get("context") if isinstance(entry.get("context"), dict) else {}
         policy = entry.get("policy") if isinstance(entry.get("policy"), dict) else {}
         network_policy = self._parse_hosted_network_policy(entry, policy, matched_network_prefix)
-        approval_policy = str(policy.get("approval") or entry.get("approval") or entry.get("approvalPolicy") or "never")
+        approval_policy = str(policy.get("approval", entry.get("approval", entry.get("approvalPolicy", "never"))))
         if approval_policy not in {"never", "on-request", "always"}:
             raise BundleError(f"Unsupported hosted tool approval policy: {approval_policy}")
-        scope = str(policy.get("scope") or entry.get("scope") or "owner")
+        scope = str(policy.get("scope", entry.get("scope", "owner")))
         if scope not in {"owner", "profile"}:
             raise BundleError(f"Unsupported hosted tool scope: {scope}")
         timeout_seconds = self._positive_float(
@@ -780,7 +790,7 @@ class BundleRegistry:
         elif isinstance(raw, str):
             mode = raw
         elif isinstance(raw, dict):
-            mode = str(raw.get("mode") or raw.get("type") or "host-allowlist")
+            mode = str(raw.get("mode", raw.get("type", "host-allowlist")))
         else:
             raise BundleError("Hosted tool network policy must be a string or object.")
         if mode != "host-allowlist":
